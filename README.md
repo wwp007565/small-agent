@@ -36,6 +36,7 @@ small-agent/
 │   └── core/
 │       ├── hooks.py             # AgentHooks 生命周期钩子（ConsoleLogger / Approval / Trace / LoopGuardHook）
 │       ├── subagent.py          # SubAgentSpec / DelegateTaskTool（上下文隔离的多 Agent 委派）
+│       ├── trace_viewer.py      # Trace JSONL -> 单文件交互式 HTML 瀑布流时间线渲染器
 │       └── agent.py             # Agent 主循环引擎（ReAct Loop + 只读工具并发批处理 + 因果屏障）
 ├── docs/
 │   └── ARCHITECTURE_AND_EVOLUTION.md  # 项目从 0 到当前版本的完整演进与技术实现总结
@@ -50,7 +51,8 @@ small-agent/
     ├── test_skills.py           # Skills 3 级渐进式加载、目录覆盖优先级与路径穿越防护测试
     ├── test_coding_tools_and_parallel.py  # find_files / grep_search / edit_file 与并行工具执行测试
     ├── test_resilient_llm.py    # 指数退避、Retry-After、模型降级、三态熔断与流式断流保护测试
-    └── test_guards_and_offloading.py  # LoopGuardHook 防死循环与大工具输出落盘卸载测试
+    ├── test_guards_and_offloading.py  # LoopGuardHook 防死循环与大工具输出落盘卸载测试
+    └── test_trace_viewer.py     # Trace JSONL 解析与单文件 HTML 瀑布流渲染测试
 ```
 
 ## 快速开始
@@ -96,9 +98,12 @@ python3 evals/run_live_eval.py --list
 # 离线先验证评测框架本身（不消耗 Token）
 python3 evals/run_live_eval.py --mock --no-trace
 
-# 使用 .env 中的真实模型跑完整评测（加 --stream 可测试流式模式）
-python3 evals/run_live_eval.py
-python3 evals/run_live_eval.py --model deepseek-flash --stream
+# 使用 .env 中的真实模型跑完整评测（加 --stream 测试流式，加 --html 自动生成可视化报告）
+python3 evals/run_live_eval.py --model deepseek-flash --stream --html
+
+# 单独将任意 Trace JSONL 或目录渲染成可离线打开的 HTML 瀑布流时间线
+python3 small_agent/core/trace_viewer.py traces/run.jsonl
+python3 small_agent/core/trace_viewer.py traces/eval_20261211_124040/
 
 # 对比不同模型或跑多次看 Pass@k 稳定性
 python3 evals/run_live_eval.py --model deepseek-flash --repeat 3

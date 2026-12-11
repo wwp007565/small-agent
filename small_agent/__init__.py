@@ -15,6 +15,12 @@ from small_agent.core.subagent import (
     SubAgentSpec,
     create_default_subagent_specs,
 )
+from small_agent.core.trace_viewer import (
+    parse_trace_jsonl,
+    render_trace_dir,
+    render_trace_file,
+    render_trace_html,
+)
 from small_agent.llm.base import BaseLLMClient
 from small_agent.llm.openai_compat import LLMError, OpenAICompatClient
 from small_agent.llm.resilient import CircuitBreaker, ResilientLLMClient, RetryPolicy
@@ -104,5 +110,9 @@ __all__ = [
     "create_default_subagent_specs",
     "create_mcp_client",
     "parse_frontmatter",
+    "parse_trace_jsonl",
     "register_memory_tools",
+    "render_trace_dir",
+    "render_trace_file",
+    "render_trace_html",
 ]

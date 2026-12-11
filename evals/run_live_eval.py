@@ -61,6 +61,7 @@ from small_agent import (  # noqa: E402
     Usage,
     create_default_subagent_specs,
     register_memory_tools,
+    render_trace_dir,
 )
 from small_agent.config import AgentConfig  # noqa: E402
 from small_agent.core.agent import DEFAULT_SYSTEM_PROMPT  # noqa: E402
@@ -1009,6 +1010,11 @@ def main() -> None:
         help="Disable writing trace JSONL files to disk.",
     )
     parser.add_argument(
+        "--html",
+        action="store_true",
+        help="Render interactive HTML waterfall timelines + index.html inside trace_dir.",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print full step-by-step ConsoleLoggerHook output.",
@@ -1096,6 +1102,9 @@ def main() -> None:
             print(f"  -> {badge} ({outcome.duration_sec:.2f}s) {outcome.reason}")
 
     all_passed = print_summary(selected_cases, outcomes_by_case, model_label, trace_dir)
+    if args.html and trace_dir is not None:
+        index_path = render_trace_dir(trace_dir)
+        print(f"HTML trace report: {index_path}")
     sys.exit(0 if all_passed else 1)
 
 

@@ -13,7 +13,7 @@
 2. **一切能力皆可 Tool 化**：文件读写、长期记忆、任务规划、MCP 外部工具、Skills 加载、甚至整个 Sub-Agent 都统一抽象为 `BaseTool`，核心循环几乎零侵入。
 3. **Hook 切面解耦横切关注点**：日志打印、Token 统计、JSONL Trace + TTFT 录制、高危操作人工审批全部通过 `AgentHooks` 外挂，不污染执行引擎。
 4. **错误即观察（Error as Observation）**：工具异常、JSON 解析失败、MCP 报错、Hook 拒绝均不崩溃进程，而是转为 `ToolResult(is_error=True)` 反馈给模型触发自纠错。
-5. **确定性单测 + 真实评测双轨验证**：离线单测用 Mock / 假时钟 / 假 `sleep` 毫秒级跑完（当前 **52 个单元测试**）；真实模型行为用隔离临时目录的评测套件按状态与轨迹自动判分（当前 **11 类评测场景**）。
+5. **确定性单测 + 真实评测双轨验证**：离线单测用 Mock / 假时钟 / 假 `sleep` 毫秒级跑完（当前 **54 个单元测试**）；真实模型行为用隔离临时目录的评测套件按状态与轨迹自动判分（当前 **11 类评测场景**）。
 
 ---
 
@@ -209,7 +209,18 @@ flowchart TD
      - 扩展 `AgentHooks.before_tool_call() -> bool | str`，支持返回自定义拒绝文案直接反馈给模型（向后兼容 `ApprovalHook`）。
      - `LoopGuardHook` 基于归一化 `(tool_name, sorted_args)` 签名在滑动窗口内同时检测**连续重复调用**（默认 3 次）与 **2 周期乒乓震荡**（`A → B → A → B`），并在每轮新对话（`step == 1`）自动重置状态。
      - **分级干预**：首次命中软拦截并返回纠偏提示引导模型换思路；屡教不改（`strikes >= max_strikes`）抛出 `LoopAbortError`，`Agent.run()` 捕获后自动补齐对应 `role="tool"` 消息保持上下文协议合法，并提前优雅结束返回 `stopped_reason="loop_detected"`。
-  - **测试覆盖**：新增 `tests/test_guards_and_offloading.py`（全量单测增至 **52 个**）。
+  - **测试覆盖**：新增 `tests/test_guards_and_offloading.py`。
+
+---
+
+### Stage 11（v0.11）：Trace HTML 可视化时间线
+
+- **解决的问题**：原始 `traces/*.jsonl` 难以直观定位单步耗时瓶颈（TTFT vs 生成 vs 工具执行）、并行工具是否重叠执行以及每步 `prompt_tokens` 的膨胀拐点。
+- **技术方案**（`small_agent/core/trace_viewer.py`）：
+  - **多轮 & 并发 Span 聚合**（`parse_trace_jsonl`）：自动识别多轮会话 Turn/Step、按 `tool_call_id` 精确配对并行工具 Span、汇总平均 TTFT 与 Token 分布。
+  - **零依赖单文件 HTML 渲染**（`render_trace_html` / `render_trace_file` / `render_trace_dir`）：内联 CSS + 原生 JS + 内联 SVG，包含顶部总览指标卡、按时间轴绘制的瀑布流（LLM 条内拆分 TTFT 等待段与生成段，工具报错标红）、筛选胶囊（All/LLM/Tools/Errors）、每步 Token 堆叠柱状图以及点击展开的 Span 详情检查器（含完整 `messages` 折叠面板与 `</script>` 防注入转义）。
+  - **CLI 与评测联动**：支持 `python3 -m small_agent.core.trace_viewer <file_or_dir>` 一键生成单文件或目录汇总 `index.html`；`evals/run_live_eval.py --html` 跑完评测后自动生成全套可视化报告。
+  - **测试覆盖**：新增 `tests/test_trace_viewer.py`（全量单测增至 **54 个**）。
 
 ---
 

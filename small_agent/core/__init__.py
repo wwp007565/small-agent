@@ -16,6 +16,12 @@ from small_agent.core.subagent import (
     SubAgentSpec,
     create_default_subagent_specs,
 )
+from small_agent.core.trace_viewer import (
+    parse_trace_jsonl,
+    render_trace_dir,
+    render_trace_file,
+    render_trace_html,
+)
 
 __all__ = [
     "Agent",
@@ -31,4 +37,8 @@ __all__ = [
     "SubAgentSpec",
     "TraceHook",
     "create_default_subagent_specs",
+    "parse_trace_jsonl",
+    "render_trace_dir",
+    "render_trace_file",
+    "render_trace_html",
 ]

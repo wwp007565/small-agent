@@ -340,6 +340,7 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
         hooks=hooks,
         max_steps=args.max_steps or config.max_steps,
         stream=stream_enabled,
+        parallel_tool_calls=not args.no_parallel_tools,
     )
     return CLIRuntime(
         agent=agent,
@@ -588,6 +589,11 @@ def main() -> None:
         "--no-skills",
         action="store_true",
         help="Disable progressive-disclosure Skills system.",
+    )
+    parser.add_argument(
+        "--no-parallel-tools",
+        action="store_true",
+        help="Disable concurrent execution of read-only tool calls.",
     )
     parser.add_argument("--env-file", default=".env", help="Path to .env file.")
     args = parser.parse_args()

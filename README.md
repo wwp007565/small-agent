@@ -22,8 +22,8 @@ small-agent/
 │   │   ├── base.py              # BaseLLMClient 抽象基类（chat + chat_stream）
 │   │   └── openai_compat.py     # OpenAI 兼容客户端（阻塞 + SSE 流式与增量 tool_calls 拼接）
 │   ├── tools/
-│   │   ├── base.py              # BaseTool / FunctionTool / ToolRegistry（安全执行与输出截断）
-│   │   ├── builtin.py           # 内置工具：list_dir, read_file, write_file, run_shell
+│   │   ├── base.py              # BaseTool / FunctionTool / ToolRegistry（安全执行、并发标注与输出截断）
+│   │   ├── builtin.py           # 内置工具：list_dir, find_files, grep_search, read_file, write_file, edit_file, run_shell
 │   │   ├── planning.py          # PlanStore / UpdatePlanTool（显式任务规划与动态重规划）
 │   │   └── mcp.py               # StdioMCPClient / StreamableHTTPMCPClient / MCPTool / MCPManager
 │   ├── skills/
@@ -35,16 +35,17 @@ small-agent/
 │   └── core/
 │       ├── hooks.py             # AgentHooks 生命周期钩子（ConsoleLoggerHook, ApprovalHook, TraceHook）
 │       ├── subagent.py          # SubAgentSpec / DelegateTaskTool（上下文隔离的多 Agent 委派）
-│       └── agent.py             # Agent 主循环引擎（ReAct / Tool-Use Loop）
+│       └── agent.py             # Agent 主循环引擎（ReAct Loop + 只读工具并发批处理 + 因果屏障）
 ├── evals/
-│   └── run_live_eval.py         # 真实模型评测套件（10 类核心场景 + Pass@k + Trace 落盘）
+│   └── run_live_eval.py         # 真实模型评测套件（11 类核心场景 + Pass@k + Trace 落盘）
 └── tests/
     ├── test_agent_e2e.py        # 端到端测试（MockLLM + 协议序列化 + 错误自愈 + Hook 拦截）
     ├── test_memory.py           # 记忆层测试（摘要压缩边界安全 + 跨会话长期记忆）
     ├── test_streaming.py        # SSE 流式解析、增量 tool_calls 拼接与 TTFT 测试
     ├── test_mcp.py              # Stdio & Streamable HTTP MCP 握手、工具发现、调用与错误恢复测试
     ├── test_planning_and_subagents.py  # 任务规划动态注入、子 Agent 权限/上下文隔离与嵌套深度测试
-    └── test_skills.py           # Skills 3 级渐进式加载、目录覆盖优先级与路径穿越防护测试
+    ├── test_skills.py           # Skills 3 级渐进式加载、目录覆盖优先级与路径穿越防护测试
+    └── test_coding_tools_and_parallel.py  # find_files / grep_search / edit_file 与并行工具执行测试
 ```
 
 ## 快速开始
@@ -85,7 +86,7 @@ python3 mcp_examples/demo_http_server.py --port 8765
 ### 4. 运行真实模型评测集（Eval）
 
 ```bash
-# 查看全部 10 个评测用例
+# 查看全部 11 个评测用例
 python3 evals/run_live_eval.py --list
 
 # 离线先验证评测框架本身（不消耗 Token）

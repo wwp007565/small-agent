@@ -29,6 +29,11 @@ from small_agent.skills import (
     parse_frontmatter,
 )
 from small_agent.tools.base import BaseTool, ToolRegistry
+from small_agent.tools.builtin import (
+    EditFileTool,
+    FindFilesTool,
+    GrepSearchTool,
+)
 from small_agent.tools.mcp import (
     BaseMCPClient,
     MCPError,
@@ -53,6 +58,9 @@ __all__ = [
     "CompactingMemory",
     "ConsoleLoggerHook",
     "DelegateTaskTool",
+    "EditFileTool",
+    "FindFilesTool",
+    "GrepSearchTool",
     "LLMResponse",
     "LoadSkillTool",
     "LongTermMemoryStore",

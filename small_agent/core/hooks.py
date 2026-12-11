@@ -130,7 +130,7 @@ class ApprovalHook(AgentHooks):
     """Human-in-the-loop gate: asks for terminal confirmation on sensitive tools."""
 
     def __init__(
-        self, sensitive_tools: Iterable[str] = ("run_shell", "write_file")
+        self, sensitive_tools: Iterable[str] = ("run_shell", "write_file", "edit_file")
     ) -> None:
         self.sensitive_tools = set(sensitive_tools)
 

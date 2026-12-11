@@ -10,6 +10,7 @@ Each delegated sub-agent runs inside:
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -94,7 +95,14 @@ def create_default_subagent_specs(
                 "concise, accurate report directly answering the delegated task, citing "
                 "exact file paths and line details where helpful."
             ),
-            allowed_tools=["list_dir", "read_file", "recall", "load_skill"],
+            allowed_tools=[
+                "list_dir",
+                "find_files",
+                "grep_search",
+                "read_file",
+                "recall",
+                "load_skill",
+            ],
             llm=researcher_llm,
             max_steps=steps,
             allow_delegation=True,
@@ -111,7 +119,17 @@ def create_default_subagent_specs(
                 "changes by running commands/tests when appropriate, and report back "
                 "concisely with the files modified and verification results."
             ),
-            allowed_tools=["list_dir", "read_file", "write_file", "run_shell", "recall", "load_skill"],
+            allowed_tools=[
+                "list_dir",
+                "find_files",
+                "grep_search",
+                "read_file",
+                "write_file",
+                "edit_file",
+                "run_shell",
+                "recall",
+                "load_skill",
+            ],
             llm=coder_llm,
             max_steps=steps,
             allow_delegation=True,
@@ -134,6 +152,7 @@ class DelegateTaskTool(BaseTool):
         log_to_console: bool = False,
         extra_hooks: list[AgentHooks] | None = None,
         shared_runs: list[SubAgentRunRecord] | None = None,
+        runs_lock: threading.Lock | None = None,
     ) -> None:
         self.default_llm = default_llm
         self.parent_tools = parent_tools
@@ -144,6 +163,7 @@ class DelegateTaskTool(BaseTool):
         self.log_to_console = log_to_console
         self.extra_hooks = extra_hooks or []
         self.runs: list[SubAgentRunRecord] = shared_runs if shared_runs is not None else []
+        self._runs_lock = runs_lock if runs_lock is not None else threading.Lock()
 
         role_lines = [f"- {s.role}: {s.description}" for s in self.specs.values()]
         roles_text = "\n".join(role_lines)
@@ -176,9 +196,26 @@ class DelegateTaskTool(BaseTool):
     @property
     def total_usage(self) -> Usage:
         total = Usage()
-        for rec in self.runs:
-            total.add(rec.usage)
+        with self._runs_lock:
+            for rec in self.runs:
+                total.add(rec.usage)
         return total
+
+    def is_concurrency_safe(self, arguments: dict[str, Any] | None = None) -> bool:
+        """Allow parallel delegation when the targeted role only has read-only tools."""
+        if not arguments or "role" not in arguments:
+            return False
+        spec = self.specs.get(str(arguments["role"]))
+        if spec is None or spec.allowed_tools is None:
+            return False
+        # Nested delegation could invoke a mutating role, so keep nested levels serial
+        if spec.allow_delegation and self.current_depth + 1 < self.max_depth:
+            return False
+        for tool_name in spec.allowed_tools:
+            tool = self.parent_tools.get(tool_name)
+            if tool is not None and not tool.is_read_only:
+                return False
+        return True
 
     def _build_sub_registry(self, spec: SubAgentSpec) -> ToolRegistry:
         sub_registry = ToolRegistry(max_output_chars=self.parent_tools.max_output_chars)
@@ -213,6 +250,7 @@ class DelegateTaskTool(BaseTool):
                 log_to_console=self.log_to_console,
                 extra_hooks=self.extra_hooks,
                 shared_runs=self.runs,
+                runs_lock=self._runs_lock,
             )
             sub_registry.register(child_delegate)
 
@@ -263,7 +301,8 @@ class DelegateTaskTool(BaseTool):
             stopped_by_max_steps=result.stopped_by_max_steps,
             output_preview=result.content[:200],
         )
-        self.runs.append(record)
+        with self._runs_lock:
+            self.runs.append(record)
 
         header = (
             f"[Sub-Agent: {role} | depth={sub_depth}/{self.max_depth} | "

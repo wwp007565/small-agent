@@ -18,6 +18,11 @@ class BaseTool(ABC):
     name: str
     description: str
     parameters: dict[str, Any]
+    is_read_only: bool = False
+
+    def is_concurrency_safe(self, arguments: dict[str, Any] | None = None) -> bool:
+        """Whether this tool invocation can safely run concurrently with other safe tools."""
+        return self.is_read_only
 
     @abstractmethod
     def execute(self, **kwargs: Any) -> str:
@@ -43,11 +48,13 @@ class FunctionTool(BaseTool):
         description: str,
         parameters: dict[str, Any],
         fn: Callable[..., Any],
+        is_read_only: bool = False,
     ) -> None:
         self.name = name
         self.description = description
         self.parameters = parameters
         self._fn = fn
+        self.is_read_only = is_read_only
 
     def execute(self, **kwargs: Any) -> str:
         result = self._fn(**kwargs)

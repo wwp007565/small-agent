@@ -233,11 +233,14 @@ class TestSubAgentDelegation(unittest.TestCase):
             self.assertEqual(delegate_tool.runs[0].tool_names, ["list_dir", "read_file"])
             self.assertEqual(delegate_tool.total_usage.total_tokens, 218)
 
-            # Permission isolation: researcher must NOT receive write_file, run_shell, update_plan, or delegate_task
+            # Permission isolation: researcher must NOT receive write_file, edit_file, run_shell, update_plan, or delegate_task
             sub_tool_names = {
                 t["function"]["name"] for t in (sub_llm.calls[0]["tools"] or [])
             }
-            self.assertEqual(sub_tool_names, {"list_dir", "read_file"})
+            self.assertEqual(
+                sub_tool_names,
+                {"list_dir", "find_files", "grep_search", "read_file"},
+            )
 
             # Context isolation: main agent's step 2 saw the live Plan in its system prompt,
             # and never received raw `read_file` tool messages in its history

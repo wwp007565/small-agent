@@ -170,6 +170,7 @@ class RememberTool(BaseTool):
 
 class RecallTool(BaseTool):
     name = "recall"
+    is_read_only = True
     description = (
         "Search long-term memories saved from current or previous sessions. "
         "Pass an empty query to list the most recent memories."

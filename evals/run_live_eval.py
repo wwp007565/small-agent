@@ -170,6 +170,29 @@ def _setup_demo_skill(workspace: Path) -> None:
     )
 
 
+def _setup_buggy_pricing_repo(workspace: Path) -> None:
+    (workspace / "src").mkdir(parents=True)
+    (workspace / "tests").mkdir(parents=True)
+    (workspace / "src" / "pricing.py").write_text(
+        "def apply_discount(price: float, percent: float) -> float:\n"
+        "    # BUG: adds discount instead of subtracting\n"
+        "    return price * (1 + percent / 100.0)\n",
+        encoding="utf-8",
+    )
+    (workspace / "tests" / "test_pricing.py").write_text(
+        "import sys, unittest\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))\n"
+        "from pricing import apply_discount\n\n"
+        "class TestPricing(unittest.TestCase):\n"
+        "    def test_ten_percent_off(self):\n"
+        "        self.assertAlmostEqual(apply_discount(100.0, 10.0), 90.0)\n\n"
+        "if __name__ == '__main__':\n"
+        "    unittest.main()\n",
+        encoding="utf-8",
+    )
+
+
 def _grade_no_tool_qa(ctx: EvalContext) -> tuple[bool, str]:
     if ctx.trace.tool_calls:
         return False, f"unexpected tool calls: {ctx.trace.tool_names}"
@@ -306,6 +329,24 @@ def _grade_progressive_skill_load(ctx: EvalContext) -> tuple[bool, str]:
     return True, "loaded skill instructions (Tier 2) and bundled resource (Tier 3)"
 
 
+def _grade_coding_tools_bugfix(ctx: EvalContext) -> tuple[bool, str]:
+    used_search = "grep_search" in ctx.trace.tool_names or "find_files" in ctx.trace.tool_names
+    if not used_search:
+        return False, f"expected grep_search or find_files (tools={ctx.trace.tool_names})"
+    if "edit_file" not in ctx.trace.tool_names:
+        return False, f"expected surgical edit_file (tools={ctx.trace.tool_names})"
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        cwd=str(ctx.workspace),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if proc.returncode != 0:
+        return False, f"tests still failing: {proc.stderr.strip()[:140]}"
+    return True, "located bug with search, fixed via edit_file, tests pass"
+
+
 EVAL_CASES: list[EvalCase] = [
     EvalCase(
         id="no_tool_qa",
@@ -400,6 +441,17 @@ EVAL_CASES: list[EvalCase] = [
         grade=_grade_progressive_skill_load,
         max_steps=6,
         use_skills=True,
+    ),
+    EvalCase(
+        id="coding_tools_bugfix",
+        name="Coding Agent 闭环（grep_search/find_files + edit_file + 单测验证）",
+        prompts=[
+            "请先用 grep_search 或 find_files 找到 `apply_discount` 函数的实现和测试，"
+            "使用 edit_file 精准修复其中的折扣计算 Bug，然后用 run_shell 运行单元测试确认通过。"
+        ],
+        setup=_setup_buggy_pricing_repo,
+        grade=_grade_coding_tools_bugfix,
+        max_steps=8,
     ),
 ]
 
@@ -680,6 +732,49 @@ def _build_mock_llm_for_case(case_id: str) -> BaseLLMClient:
             LLMResponse(
                 content="[TEAM-RELEASE-2026-OK]\n- v0.4: 新增 Skills 渐进式加载模块。",
                 usage=Usage(175, 24, 199),
+            ),
+        ],
+        "coding_tools_bugfix": [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(id="m20", name="grep_search", arguments={"query": "apply_discount"}),
+                    ToolCall(id="m21", name="find_files", arguments={"pattern": "*.py"}),
+                ],
+                usage=Usage(95, 24, 119),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(id="m22", name="read_file", arguments={"path": "src/pricing.py"}),
+                ],
+                usage=Usage(140, 16, 156),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="m23",
+                        name="edit_file",
+                        arguments={
+                            "path": "src/pricing.py",
+                            "old_text": "return price * (1 + percent / 100.0)",
+                            "new_text": "return price * (1 - percent / 100.0)",
+                        },
+                    )
+                ],
+                usage=Usage(185, 28, 213),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="m24",
+                        name="run_shell",
+                        arguments={"command": f"{sys.executable} -m unittest discover -s tests"},
+                    )
+                ],
+                usage=Usage(225, 20, 245),
+            ),
+            LLMResponse(
+                content="已用 edit_file 修复 src/pricing.py 中的折扣计算 Bug，单元测试全部通过。",
+                usage=Usage(265, 22, 287),
             ),
         ],
     }

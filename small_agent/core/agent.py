@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
 from small_agent.core.hooks import AgentHooks
 from small_agent.llm.base import BaseLLMClient
 from small_agent.memory.session import BaseMemory, SessionMemory
-from small_agent.schema import LLMResponse, Message, ToolResult, Usage
+from small_agent.schema import LLMResponse, Message, ToolCall, ToolResult, Usage
 from small_agent.tools.base import ToolRegistry
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -45,6 +46,8 @@ class Agent:
         max_steps: int = 10,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         stream: bool = False,
+        parallel_tool_calls: bool = True,
+        max_tool_workers: int = 4,
     ) -> None:
         self.llm = llm
         self.tools = tools or ToolRegistry()
@@ -52,6 +55,86 @@ class Agent:
         self.hooks = hooks or []
         self.max_steps = max(1, max_steps)
         self.stream = stream
+        self.parallel_tool_calls = parallel_tool_calls
+        self.max_tool_workers = max(1, max_tool_workers)
+
+    def _is_call_concurrency_safe(self, tool_call: ToolCall) -> bool:
+        if tool_call.parse_error:
+            return True
+        tool = self.tools.get(tool_call.name)
+        if tool is None:
+            return True
+        return tool.is_concurrency_safe(tool_call.arguments)
+
+    def _execute_tool_calls(self, tool_calls: list[ToolCall]) -> list[ToolResult]:
+        """Execute a turn's tool calls with concurrent batching for read-only tools.
+
+        - `before_tool_call` hooks always run sequentially on the main thread (safe for
+          interactive ApprovalHook prompts and console logging).
+        - Consecutive allowed, concurrency-safe tool calls run in parallel via a
+          ThreadPoolExecutor; mutating tools (`edit_file`, `write_file`, `run_shell`)
+          act as serial causal barriers.
+        - Results, `after_tool_call` hooks, and memory appends preserve exact original order.
+        """
+        # 1. Pre-flight hooks on main thread
+        prepared: list[tuple[ToolCall, bool, bool]] = []
+        for tc in tool_calls:
+            allowed = all(hook.before_tool_call(tc) for hook in self.hooks)
+            can_parallel = (
+                self.parallel_tool_calls
+                and allowed
+                and self._is_call_concurrency_safe(tc)
+            )
+            prepared.append((tc, allowed, can_parallel))
+
+        # 2. Group consecutive concurrency-safe calls into parallel batches;
+        #    mutating or rejected calls run individually in sequence.
+        results: list[ToolResult | None] = [None] * len(tool_calls)
+        i = 0
+        while i < len(prepared):
+            tc, allowed, can_parallel = prepared[i]
+            if not allowed:
+                results[i] = ToolResult(
+                    tool_call_id=tc.id,
+                    name=tc.name,
+                    output=f"Tool call '{tc.name}' was rejected by user/policy hook.",
+                    is_error=True,
+                )
+                i += 1
+                continue
+
+            if not can_parallel:
+                results[i] = self.tools.execute(tc)
+                i += 1
+                continue
+
+            # Collect maximal contiguous run of concurrency-safe calls
+            batch_indices = [i]
+            j = i + 1
+            while j < len(prepared) and prepared[j][2]:
+                batch_indices.append(j)
+                j += 1
+
+            if len(batch_indices) == 1:
+                results[i] = self.tools.execute(tc)
+            else:
+                workers = min(self.max_tool_workers, len(batch_indices))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    future_map = {
+                        idx: pool.submit(self.tools.execute, prepared[idx][0])
+                        for idx in batch_indices
+                    }
+                    for idx, fut in future_map.items():
+                        results[idx] = fut.result()
+            i = j
+
+        final_results: list[ToolResult] = []
+        for tc, res in zip(tool_calls, results):
+            assert res is not None
+            for hook in self.hooks:
+                hook.after_tool_call(tc, res)
+            final_results.append(res)
+        return final_results
 
     def _call_llm(
         self,
@@ -113,24 +196,8 @@ class Agent:
                     stopped_by_max_steps=False,
                 )
 
-            # Execute each requested tool call and feed results back into memory
-            for tool_call in response.tool_calls:
-                allowed = all(hook.before_tool_call(tool_call) for hook in self.hooks)
-                if not allowed:
-                    result = ToolResult(
-                        tool_call_id=tool_call.id,
-                        name=tool_call.name,
-                        output=(
-                            f"Tool call '{tool_call.name}' was rejected by user/policy hook."
-                        ),
-                        is_error=True,
-                    )
-                else:
-                    result = self.tools.execute(tool_call)
-
-                for hook in self.hooks:
-                    hook.after_tool_call(tool_call, result)
-
+            # Execute requested tool calls (parallel for read-only batches, serial for mutating)
+            for result in self._execute_tool_calls(response.tool_calls):
                 self.memory.add(
                     Message(
                         role="tool",

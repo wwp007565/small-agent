@@ -265,6 +265,7 @@ class LoadSkillTool(BaseTool):
     """On-demand skill loader exposing Tier 2 instructions & Tier 3 resources."""
 
     name = "load_skill"
+    is_read_only = True
 
     def __init__(self, registry: SkillRegistry) -> None:
         self.registry = registry

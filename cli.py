@@ -205,11 +205,12 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
             temperature=config.temperature,
             timeout=config.timeout,
         )
-        if args.subagent_model:
+        subagent_model = args.subagent_model or config.subagent_model
+        if subagent_model:
             subagent_llm = OpenAICompatClient(
                 api_key=api_key,
                 base_url=base_url,
-                model=args.subagent_model,
+                model=subagent_model,
                 temperature=config.temperature,
                 timeout=config.timeout,
             )
@@ -250,16 +251,27 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
 
     delegate_tool: DelegateTaskTool | None = None
     if not args.demo and not args.no_subagents:
+        subagent_max_depth = (
+            args.subagent_max_depth
+            if args.subagent_max_depth is not None
+            else config.subagent_max_depth
+        )
+        subagent_max_steps = (
+            args.subagent_max_steps
+            if args.subagent_max_steps is not None
+            else config.subagent_max_steps
+        )
         specs = create_default_subagent_specs(
             researcher_llm=subagent_llm,
             coder_llm=subagent_llm,
+            max_steps=subagent_max_steps,
         )
         sub_hooks = [ApprovalHook()] if args.approve else []
         delegate_tool = DelegateTaskTool(
             default_llm=llm,
             parent_tools=tools,
             specs=specs,
-            max_depth=1,
+            max_depth=subagent_max_depth,
             log_to_console=True,
             extra_hooks=sub_hooks,
         )
@@ -355,7 +367,12 @@ def handle_slash_command(cmd: str, rt: CLIRuntime) -> bool:
         if rt.delegate_tool is None:
             print("Sub-agents are disabled (remove --no-subagents to enable).")
         else:
-            print("Available roles:", ", ".join(rt.delegate_tool.specs.keys()))
+            roles_summary = ", ".join(
+                f"{r}(max_steps={s.max_steps})" for r, s in rt.delegate_tool.specs.items()
+            )
+            print(
+                f"Roles: {roles_summary} | max_depth={rt.delegate_tool.max_depth}"
+            )
             if not rt.delegate_tool.runs:
                 print("No sub-agent runs yet in this session.")
             else:
@@ -367,7 +384,7 @@ def handle_slash_command(cmd: str, rt: CLIRuntime) -> bool:
                 for idx, rec in enumerate(rt.delegate_tool.runs, start=1):
                     tools_used = ", ".join(rec.tool_names) or "(none)"
                     print(
-                        f"  {idx}. [{rec.role}] steps={rec.steps} "
+                        f"  {idx}. [{rec.role} d={rec.depth}] steps={rec.steps} "
                         f"tokens={rec.usage.total_tokens} tools=[{tools_used}] "
                         f"task={rec.task[:60]!r}"
                     )
@@ -511,6 +528,16 @@ def main() -> None:
     parser.add_argument(
         "--subagent-model",
         help="Optional separate model name for delegated sub-agents (e.g. deepseek-flash).",
+    )
+    parser.add_argument(
+        "--subagent-max-depth",
+        type=int,
+        help="Maximum nested sub-agent delegation depth (default: SUBAGENT_MAX_DEPTH or 1).",
+    )
+    parser.add_argument(
+        "--subagent-max-steps",
+        type=int,
+        help="Maximum steps per sub-agent run (default: SUBAGENT_MAX_STEPS or 20).",
     )
     parser.add_argument(
         "--no-subagents",

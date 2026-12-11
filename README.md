@@ -62,8 +62,8 @@ cp .env.example .env
 # 编辑 .env 填入 OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
 
 # 交互式对话（默认开启 SSE 流式、自动压缩、长期记忆、任务规划与 Sub-Agent）
-# 可选指定子 Agent 使用更便宜快速的模型（主控用强模型、调研用快模型）
-python3 cli.py --model deepseek-v4-pro --subagent-model deepseek-flash
+# 可选指定子 Agent 模型、嵌套深度上限与单次最大步数（也可在 .env 中配 SUBAGENT_MAX_DEPTH / SUBAGENT_MAX_STEPS）
+python3 cli.py --model deepseek-v4-pro --subagent-model deepseek-flash --subagent-max-depth 2 --subagent-max-steps 20
 
 # 单次任务（带高危工具人工确认 + 录制 JSONL Trace，含 TTFT 首字延迟）
 python3 cli.py --approve --trace traces/run.jsonl -p "列出当前目录并总结 README.md"

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from small_agent import (
     Agent,
@@ -16,11 +18,13 @@ from small_agent import (
     Message,
     PlanStore,
     SessionMemory,
+    SubAgentSpec,
     ToolCall,
     UpdatePlanTool,
     Usage,
     create_default_subagent_specs,
 )
+from small_agent.config import AgentConfig
 from small_agent.tools.builtin import create_default_registry
 
 
@@ -256,6 +260,128 @@ class TestSubAgentDelegation(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             delegate.execute(role="researcher", task="Should fail")
         self.assertIn("max_depth", str(ctx.exception))
+
+    def test_nested_delegation_increments_depth_and_rolls_up_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir)
+            (workspace / "info.txt").write_text("NESTED_OK=777\n", encoding="utf-8")
+
+            tools = create_default_registry(workspace)
+
+            # Depth 2 (leaf researcher) reads info.txt
+            researcher_llm = _QueueLLM(
+                [
+                    LLMResponse(
+                        tool_calls=[
+                            ToolCall(id="r1", name="read_file", arguments={"path": "info.txt"})
+                        ],
+                        usage=Usage(30, 10, 40),
+                    ),
+                    LLMResponse(content="NESTED_OK is 777.", usage=Usage(50, 10, 60)),
+                ]
+            )
+            # Depth 1 (coder) delegates to depth 2 researcher
+            coder_llm = _QueueLLM(
+                [
+                    LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="c1",
+                                name="delegate_task",
+                                arguments={"role": "researcher", "task": "Read info.txt"},
+                            )
+                        ],
+                        usage=Usage(80, 20, 100),
+                    ),
+                    LLMResponse(
+                        content="Coder confirmed NESTED_OK=777 via researcher.",
+                        usage=Usage(110, 15, 125),
+                    ),
+                ]
+            )
+            # Depth 0 (main orchestrator) delegates to depth 1 coder
+            main_llm = _QueueLLM(
+                [
+                    LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="m1",
+                                name="delegate_task",
+                                arguments={"role": "coder", "task": "Check NESTED_OK"},
+                            )
+                        ],
+                        usage=Usage(90, 18, 108),
+                    ),
+                    LLMResponse(content="Final: NESTED_OK=777.", usage=Usage(120, 12, 132)),
+                ]
+            )
+
+            specs = create_default_subagent_specs(
+                researcher_llm=researcher_llm,
+                coder_llm=coder_llm,
+                max_steps=15,
+            )
+            delegate = DelegateTaskTool(
+                default_llm=main_llm,
+                parent_tools=tools,
+                specs=specs,
+                max_depth=2,
+            )
+            tools.register(delegate)
+
+            agent = Agent(llm=main_llm, tools=tools)
+            result = agent.run("Find NESTED_OK")
+
+            self.assertIn("777", result.content)
+            # Coder (depth 1 < max_depth 2) MUST see `delegate_task`
+            coder_tools = {t["function"]["name"] for t in (coder_llm.calls[0]["tools"] or [])}
+            self.assertIn("delegate_task", coder_tools)
+            # Researcher (depth 2 == max_depth 2) MUST NOT see `delegate_task`
+            researcher_tools = {
+                t["function"]["name"] for t in (researcher_llm.calls[0]["tools"] or [])
+            }
+            self.assertNotIn("delegate_task", researcher_tools)
+
+            # Both nested runs rolled up into top-level `delegate.runs` with exact depths & tokens
+            self.assertEqual(len(delegate.runs), 2)
+            self.assertEqual([(r.role, r.depth) for r in delegate.runs], [("researcher", 2), ("coder", 1)])
+            self.assertEqual(delegate.total_usage.total_tokens, 40 + 60 + 100 + 125)
+
+    def test_allow_delegation_false_blocks_role_from_nesting(self) -> None:
+        tools = create_default_registry(".")
+        leaf_llm = _QueueLLM([LLMResponse(content="done")])
+        specs = [
+            SubAgentSpec(
+                role="strict_leaf",
+                description="Leaf only",
+                system_prompt="Leaf",
+                allowed_tools=["list_dir"],
+                llm=leaf_llm,
+                allow_delegation=False,
+            )
+        ]
+        delegate = DelegateTaskTool(
+            default_llm=leaf_llm,
+            parent_tools=tools,
+            specs=specs,
+            max_depth=3,
+        )
+        delegate.execute(role="strict_leaf", task="Inspect")
+        seen_tools = {t["function"]["name"] for t in (leaf_llm.calls[0]["tools"] or [])}
+        self.assertEqual(seen_tools, {"list_dir"})
+
+    def test_config_reads_subagent_env_settings(self) -> None:
+        env = {
+            "OPENAI_API_KEY": "sk-x",
+            "SUBAGENT_MODEL": "deepseek-flash",
+            "SUBAGENT_MAX_DEPTH": "3",
+            "SUBAGENT_MAX_STEPS": "25",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = AgentConfig.from_env("/nonexistent/.env")
+        self.assertEqual(cfg.subagent_model, "deepseek-flash")
+        self.assertEqual(cfg.subagent_max_depth, 3)
+        self.assertEqual(cfg.subagent_max_steps, 25)
 
 
 if __name__ == "__main__":

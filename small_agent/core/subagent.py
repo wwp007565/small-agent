@@ -4,7 +4,7 @@ Each delegated sub-agent runs inside:
   - an isolated SessionMemory (prevents intermediate tool logs from polluting parent context)
   - a role-scoped ToolRegistry (e.g. read-only researcher vs full coder)
   - an optional dedicated LLM client (e.g. fast/cheap model for research, strong model for orchestration)
-  - a strict recursion depth guard (`max_depth`) to prevent runaway delegation loops
+  - a strict recursion depth guard (`max_depth`) with automatic `current_depth + 1` propagation
 """
 
 from __future__ import annotations
@@ -30,7 +30,8 @@ class SubAgentSpec:
     system_prompt: str
     allowed_tools: list[str] | None = None
     llm: BaseLLMClient | None = None
-    max_steps: int = 8
+    max_steps: int = 20
+    allow_delegation: bool = True
 
 
 @dataclass
@@ -40,6 +41,7 @@ class SubAgentRunRecord:
     role: str
     task: str
     steps: int
+    depth: int = 1
     usage: Usage = field(default_factory=Usage)
     tool_names: list[str] = field(default_factory=list)
     stopped_by_max_steps: bool = False
@@ -47,18 +49,20 @@ class SubAgentRunRecord:
 
 
 class SubAgentConsoleHook(AgentHooks):
-    """Indented logger that visually distinguishes sub-agent steps from the main agent."""
+    """Depth-indented logger distinguishing sub-agent steps from the main agent."""
 
-    def __init__(self, role: str, preview_chars: int = 160) -> None:
+    def __init__(self, role: str, depth: int = 1, preview_chars: int = 160) -> None:
         self.role = role
+        self.depth = max(1, depth)
+        self.indent = "  " * self.depth
         self.preview_chars = preview_chars
 
     def on_step_start(self, step: int) -> None:
-        print(f"  \033[90m[Sub:{self.role} | Step {step}]\033[0m")
+        print(f"{self.indent}\033[90m[Sub:{self.role} d={self.depth} | Step {step}]\033[0m")
 
     def before_tool_call(self, tool_call: ToolCall) -> bool:
         args_str = json.dumps(tool_call.arguments, ensure_ascii=False)
-        print(f"  \033[33m[Sub:{self.role} Tool]\033[0m {tool_call.name}({args_str})")
+        print(f"{self.indent}\033[33m[Sub:{self.role} Tool]\033[0m {tool_call.name}({args_str})")
         return True
 
     def after_tool_call(self, tool_call: ToolCall, result: ToolResult) -> None:
@@ -66,14 +70,16 @@ class SubAgentConsoleHook(AgentHooks):
         preview = result.output.replace("\n", " \\n ")
         if len(preview) > self.preview_chars:
             preview = preview[: self.preview_chars] + "..."
-        print(f"  {color}[Sub:{self.role} Result]\033[0m {tool_call.name} -> {preview}")
+        print(f"{self.indent}{color}[Sub:{self.role} Result]\033[0m {tool_call.name} -> {preview}")
 
 
 def create_default_subagent_specs(
     researcher_llm: BaseLLMClient | None = None,
     coder_llm: BaseLLMClient | None = None,
+    max_steps: int = 20,
 ) -> list[SubAgentSpec]:
     """Return two classic built-in roles: read-only `researcher` and workspace `coder`."""
+    steps = max(1, max_steps)
     return [
         SubAgentSpec(
             role="researcher",
@@ -90,7 +96,8 @@ def create_default_subagent_specs(
             ),
             allowed_tools=["list_dir", "read_file", "recall"],
             llm=researcher_llm,
-            max_steps=8,
+            max_steps=steps,
+            allow_delegation=True,
         ),
         SubAgentSpec(
             role="coder",
@@ -106,7 +113,8 @@ def create_default_subagent_specs(
             ),
             allowed_tools=["list_dir", "read_file", "write_file", "run_shell", "recall"],
             llm=coder_llm,
-            max_steps=10,
+            max_steps=steps,
+            allow_delegation=True,
         ),
     ]
 
@@ -125,15 +133,17 @@ class DelegateTaskTool(BaseTool):
         current_depth: int = 0,
         log_to_console: bool = False,
         extra_hooks: list[AgentHooks] | None = None,
+        shared_runs: list[SubAgentRunRecord] | None = None,
     ) -> None:
         self.default_llm = default_llm
         self.parent_tools = parent_tools
-        self.specs = {s.role: s for s in (specs or create_default_subagent_specs())}
+        self._spec_list = list(specs) if specs is not None else create_default_subagent_specs()
+        self.specs = {s.role: s for s in self._spec_list}
         self.max_depth = max(1, max_depth)
-        self.current_depth = current_depth
+        self.current_depth = max(0, current_depth)
         self.log_to_console = log_to_console
         self.extra_hooks = extra_hooks or []
-        self.runs: list[SubAgentRunRecord] = []
+        self.runs: list[SubAgentRunRecord] = shared_runs if shared_runs is not None else []
 
         role_lines = [f"- {s.role}: {s.description}" for s in self.specs.values()]
         roles_text = "\n".join(role_lines)
@@ -172,9 +182,8 @@ class DelegateTaskTool(BaseTool):
 
     def _build_sub_registry(self, spec: SubAgentSpec) -> ToolRegistry:
         sub_registry = ToolRegistry(max_output_chars=self.parent_tools.max_output_chars)
-        forbidden = {"update_plan"}
-        if self.current_depth + 1 >= self.max_depth:
-            forbidden.add(self.name)
+        # Never expose parent's `update_plan` or raw `delegate_task` directly
+        forbidden = {"update_plan", self.name}
 
         if spec.allowed_tools is not None:
             for tool_name in spec.allowed_tools:
@@ -190,6 +199,23 @@ class DelegateTaskTool(BaseTool):
                 tool = self.parent_tools.get(tool_name)
                 if tool is not None:
                     sub_registry.register(tool)
+
+        # If nested delegation is allowed and depth budget remains, register a
+        # fresh child DelegateTaskTool with `current_depth + 1` sharing `self.runs`.
+        next_depth = self.current_depth + 1
+        if spec.allow_delegation and next_depth < self.max_depth:
+            child_delegate = DelegateTaskTool(
+                default_llm=self.default_llm,
+                parent_tools=self.parent_tools,
+                specs=self._spec_list,
+                max_depth=self.max_depth,
+                current_depth=next_depth,
+                log_to_console=self.log_to_console,
+                extra_hooks=self.extra_hooks,
+                shared_runs=self.runs,
+            )
+            sub_registry.register(child_delegate)
+
         return sub_registry
 
     def execute(self, role: str, task: str, context: str = "") -> str:
@@ -203,6 +229,7 @@ class DelegateTaskTool(BaseTool):
             available = ", ".join(sorted(self.specs))
             raise ValueError(f"Unknown sub-agent role '{role}'. Available roles: {available}")
 
+        sub_depth = self.current_depth + 1
         sub_registry = self._build_sub_registry(spec)
         sub_llm = spec.llm or self.default_llm
         sub_memory = SessionMemory(system_prompt=spec.system_prompt)
@@ -210,7 +237,7 @@ class DelegateTaskTool(BaseTool):
 
         hooks: list[AgentHooks] = [trace, *self.extra_hooks]
         if self.log_to_console:
-            hooks.append(SubAgentConsoleHook(role=role))
+            hooks.append(SubAgentConsoleHook(role=role, depth=sub_depth))
 
         sub_agent = Agent(
             llm=sub_llm,
@@ -230,6 +257,7 @@ class DelegateTaskTool(BaseTool):
             role=role,
             task=task.strip(),
             steps=result.steps,
+            depth=sub_depth,
             usage=result.usage,
             tool_names=list(trace.tool_names),
             stopped_by_max_steps=result.stopped_by_max_steps,
@@ -238,7 +266,8 @@ class DelegateTaskTool(BaseTool):
         self.runs.append(record)
 
         header = (
-            f"[Sub-Agent: {role} | steps={result.steps} | "
+            f"[Sub-Agent: {role} | depth={sub_depth}/{self.max_depth} | "
+            f"steps={result.steps}/{spec.max_steps} | "
             f"tokens={result.usage.total_tokens}"
             f"{' | max_steps_reached' if result.stopped_by_max_steps else ''}]"
         )

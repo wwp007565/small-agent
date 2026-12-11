@@ -36,6 +36,9 @@ class AgentConfig:
     temperature: float | None = 0.2
     timeout: float = 60.0
     max_steps: int = 10
+    subagent_model: str = ""
+    subagent_max_depth: int = 1
+    subagent_max_steps: int = 20
 
     @classmethod
     def from_env(cls, env_path: str | Path = ".env") -> AgentConfig:
@@ -51,4 +54,7 @@ class AgentConfig:
             temperature=temperature,
             timeout=float(os.environ.get("OPENAI_TIMEOUT", "60")),
             max_steps=int(os.environ.get("AGENT_MAX_STEPS", "10")),
+            subagent_model=os.environ.get("SUBAGENT_MODEL", "").strip(),
+            subagent_max_depth=max(1, int(os.environ.get("SUBAGENT_MAX_DEPTH", "1"))),
+            subagent_max_steps=max(1, int(os.environ.get("SUBAGENT_MAX_STEPS", "20"))),
         )

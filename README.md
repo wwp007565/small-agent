@@ -12,6 +12,9 @@ small-agent/
 ├── mcp_examples/
 │   ├── demo_server.py           # 纯标准库 Stdio MCP Server 演示（calculate / get_weather）
 │   └── demo_http_server.py      # 纯标准库 Streamable HTTP MCP Server 演示（JSON + SSE + Session）
+├── skills/                      # 内置示例 Skills（遵循 SKILL.md 渐进式加载规范）
+│   ├── code-review/             # 代码审查 Skill + references/owasp_quick_check.md (Tier 3)
+│   └── unit-test-writer/        # Python unittest 编写规范 Skill
 ├── small_agent/
 │   ├── schema.py                # 统一协议层：Message, ToolCall, StreamEvent, ToolCallStreamAssembler
 │   ├── config.py                # 环境变量与轻量 .env 加载
@@ -23,6 +26,8 @@ small-agent/
 │   │   ├── builtin.py           # 内置工具：list_dir, read_file, write_file, run_shell
 │   │   ├── planning.py          # PlanStore / UpdatePlanTool（显式任务规划与动态重规划）
 │   │   └── mcp.py               # StdioMCPClient / StreamableHTTPMCPClient / MCPTool / MCPManager
+│   ├── skills/
+│   │   └── loader.py            # SkillRegistry / LoadSkillTool（3 级渐进式加载 + 路径越界防护）
 │   ├── memory/
 │   │   ├── session.py           # BaseMemory / SessionMemory（滑动窗口 + 动态上下文注入 + JSON 持久化）
 │   │   ├── compacting.py        # CompactingMemory（按 Token 预算自动摘要压缩 + 手动 /compact）
@@ -32,13 +37,14 @@ small-agent/
 │       ├── subagent.py          # SubAgentSpec / DelegateTaskTool（上下文隔离的多 Agent 委派）
 │       └── agent.py             # Agent 主循环引擎（ReAct / Tool-Use Loop）
 ├── evals/
-│   └── run_live_eval.py         # 真实模型评测套件（9 类核心场景 + Pass@k + Trace 落盘）
+│   └── run_live_eval.py         # 真实模型评测套件（10 类核心场景 + Pass@k + Trace 落盘）
 └── tests/
     ├── test_agent_e2e.py        # 端到端测试（MockLLM + 协议序列化 + 错误自愈 + Hook 拦截）
     ├── test_memory.py           # 记忆层测试（摘要压缩边界安全 + 跨会话长期记忆）
     ├── test_streaming.py        # SSE 流式解析、增量 tool_calls 拼接与 TTFT 测试
     ├── test_mcp.py              # Stdio & Streamable HTTP MCP 握手、工具发现、调用与错误恢复测试
-    └── test_planning_and_subagents.py  # 任务规划动态注入、子 Agent 权限/上下文隔离与防递归测试
+    ├── test_planning_and_subagents.py  # 任务规划动态注入、子 Agent 权限/上下文隔离与嵌套深度测试
+    └── test_skills.py           # Skills 3 级渐进式加载、目录覆盖优先级与路径穿越防护测试
 ```
 
 ## 快速开始
@@ -79,7 +85,7 @@ python3 mcp_examples/demo_http_server.py --port 8765
 ### 4. 运行真实模型评测集（Eval）
 
 ```bash
-# 查看全部 9 个评测用例
+# 查看全部 10 个评测用例
 python3 evals/run_live_eval.py --list
 
 # 离线先验证评测框架本身（不消耗 Token）

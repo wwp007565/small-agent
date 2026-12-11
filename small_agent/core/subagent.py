@@ -94,7 +94,7 @@ def create_default_subagent_specs(
                 "concise, accurate report directly answering the delegated task, citing "
                 "exact file paths and line details where helpful."
             ),
-            allowed_tools=["list_dir", "read_file", "recall"],
+            allowed_tools=["list_dir", "read_file", "recall", "load_skill"],
             llm=researcher_llm,
             max_steps=steps,
             allow_delegation=True,
@@ -111,7 +111,7 @@ def create_default_subagent_specs(
                 "changes by running commands/tests when appropriate, and report back "
                 "concisely with the files modified and verification results."
             ),
-            allowed_tools=["list_dir", "read_file", "write_file", "run_shell", "recall"],
+            allowed_tools=["list_dir", "read_file", "write_file", "run_shell", "recall", "load_skill"],
             llm=coder_llm,
             max_steps=steps,
             allow_delegation=True,

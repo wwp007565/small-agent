@@ -29,6 +29,7 @@ from small_agent import (
     ConsoleLoggerHook,
     DelegateTaskTool,
     LLMResponse,
+    LoadSkillTool,
     LongTermMemoryStore,
     MCPError,
     MCPManager,
@@ -36,6 +37,7 @@ from small_agent import (
     OpenAICompatClient,
     PlanStore,
     SessionMemory,
+    SkillRegistry,
     StreamEvent,
     ToolCall,
     ToolCallStreamAssembler,
@@ -177,6 +179,7 @@ class CLIRuntime:
     mcp_manager: MCPManager | None
     plan_store: PlanStore | None
     delegate_tool: DelegateTaskTool | None
+    skill_registry: SkillRegistry | None
     dynamic_context_provider: Callable[[], str] | None
 
 
@@ -249,6 +252,16 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
         plan_store = PlanStore()
         tools.register(UpdatePlanTool(plan_store))
 
+    skill_registry: SkillRegistry | None = None
+    if not args.demo and not args.no_skills:
+        skill_dirs: list[Path] = [workspace / "skills"]
+        if args.skills_dir:
+            skill_dirs.extend(Path(d) for d in args.skills_dir)
+        skill_registry = SkillRegistry()
+        discovered = skill_registry.discover(skill_dirs)
+        if discovered:
+            tools.register(LoadSkillTool(skill_registry))
+
     delegate_tool: DelegateTaskTool | None = None
     if not args.demo and not args.no_subagents:
         subagent_max_depth = (
@@ -279,6 +292,10 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
 
     def _dynamic_context() -> str:
         blocks: list[str] = []
+        if skill_registry is not None:
+            catalog = skill_registry.format_catalog_hint()
+            if catalog:
+                blocks.append(catalog)
         if ltm_store is not None:
             hint = ltm_store.format_topics_hint()
             if hint:
@@ -289,7 +306,9 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
                 blocks.append(plan_hint)
         return "\n\n".join(blocks)
 
-    dynamic_provider = _dynamic_context if (ltm_store or plan_store) else None
+    dynamic_provider = (
+        _dynamic_context if (skill_registry or ltm_store or plan_store) else None
+    )
 
     if not args.demo and args.compact_tokens > 0:
         memory: SessionMemory = CompactingMemory(
@@ -328,6 +347,7 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
         mcp_manager=mcp_manager,
         plan_store=plan_store,
         delegate_tool=delegate_tool,
+        skill_registry=skill_registry,
         dynamic_context_provider=dynamic_provider,
     )
 
@@ -345,6 +365,7 @@ def handle_slash_command(cmd: str, rt: CLIRuntime) -> bool:
         print(
             "Commands:\n"
             "  /tools          List registered tools\n"
+            "  /skills         List discovered skills (Tier 1 catalog & loaded status)\n"
             "  /plan           Show current task plan & progress\n"
             "  /subagents      Show available sub-agent roles & delegation stats\n"
             "  /mcp            List connected MCP servers and their tools\n"
@@ -358,6 +379,20 @@ def handle_slash_command(cmd: str, rt: CLIRuntime) -> bool:
         )
     elif action == "/tools":
         print("Registered tools:", ", ".join(agent.tools.list_names()))
+    elif action == "/skills":
+        if rt.skill_registry is None:
+            print("Skills are disabled (remove --no-skills to enable).")
+        else:
+            skills = rt.skill_registry.list_skills()
+            if not skills:
+                print("No skills discovered. Add `<name>/SKILL.md` under ./skills/.")
+            else:
+                loaded_set = set(rt.skill_registry.loaded_skills)
+                print(f"Discovered skills ({len(skills)}):")
+                for s in skills:
+                    badge = "[loaded]" if s.name in loaded_set else "[catalog]"
+                    res_hint = f" resources={s.resources}" if s.resources else ""
+                    print(f"  - {s.name} {badge}: {s.description}{res_hint}")
     elif action == "/plan":
         if rt.plan_store is None:
             print("Planning is disabled.")
@@ -543,6 +578,16 @@ def main() -> None:
         "--no-subagents",
         action="store_true",
         help="Disable `delegate_task` multi-agent tool.",
+    )
+    parser.add_argument(
+        "--skills-dir",
+        action="append",
+        help="Additional directory to scan for `*/SKILL.md` skills (can be repeated).",
+    )
+    parser.add_argument(
+        "--no-skills",
+        action="store_true",
+        help="Disable progressive-disclosure Skills system.",
     )
     parser.add_argument("--env-file", default=".env", help="Path to .env file.")
     args = parser.parse_args()

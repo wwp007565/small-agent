@@ -22,6 +22,12 @@ from small_agent.schema import (
     ToolResult,
     Usage,
 )
+from small_agent.skills import (
+    LoadSkillTool,
+    SkillMeta,
+    SkillRegistry,
+    parse_frontmatter,
+)
 from small_agent.tools.base import BaseTool, ToolRegistry
 from small_agent.tools.mcp import (
     BaseMCPClient,
@@ -48,6 +54,7 @@ __all__ = [
     "ConsoleLoggerHook",
     "DelegateTaskTool",
     "LLMResponse",
+    "LoadSkillTool",
     "LongTermMemoryStore",
     "MCPError",
     "MCPManager",
@@ -58,6 +65,8 @@ __all__ = [
     "PlanStep",
     "PlanStore",
     "SessionMemory",
+    "SkillMeta",
+    "SkillRegistry",
     "StdioMCPClient",
     "StreamEvent",
     "StreamableHTTPMCPClient",
@@ -72,5 +81,6 @@ __all__ = [
     "Usage",
     "create_default_subagent_specs",
     "create_mcp_client",
+    "parse_frontmatter",
     "register_memory_tools",
 ]

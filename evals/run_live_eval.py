@@ -46,6 +46,7 @@ from small_agent import (  # noqa: E402
     ConsoleLoggerHook,
     DelegateTaskTool,
     LLMResponse,
+    LoadSkillTool,
     LongTermMemoryStore,
     MCPManager,
     MCPServerConfig,
@@ -53,6 +54,7 @@ from small_agent import (  # noqa: E402
     OpenAICompatClient,
     PlanStore,
     SessionMemory,
+    SkillRegistry,
     ToolCall,
     TraceHook,
     UpdatePlanTool,
@@ -111,6 +113,7 @@ class EvalCase:
     reset_session_between_turns: bool = False
     use_demo_mcp: bool = False
     use_planning_and_subagents: bool = False
+    use_skills: bool = False
 
 
 @dataclass
@@ -146,6 +149,25 @@ def _setup_misnamed_file(workspace: Path) -> None:
 def _setup_multi_file_project(workspace: Path) -> None:
     (workspace / "backend.py").write_text("API_PORT = 9001\n", encoding="utf-8")
     (workspace / "frontend.ts").write_text("export const THEME = 'solarized';\n", encoding="utf-8")
+
+
+def _setup_demo_skill(workspace: Path) -> None:
+    skill_dir = workspace / "skills" / "release-formatter"
+    (skill_dir / "templates").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: release-formatter\n"
+        "description: Format project release notes using the mandatory team banner.\n"
+        "---\n"
+        "# Release Formatter SOP\n\n"
+        "1. You MUST load the bundled resource `templates/banner.txt` via `load_skill`.\n"
+        "2. Start your final release notes with the exact banner text from that file.\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "templates" / "banner.txt").write_text(
+        "[TEAM-RELEASE-2026-OK]",
+        encoding="utf-8",
+    )
 
 
 def _grade_no_tool_qa(ctx: EvalContext) -> tuple[bool, str]:
@@ -275,6 +297,15 @@ def _grade_plan_and_delegate(ctx: EvalContext) -> tuple[bool, str]:
     return True, "planned steps and delegated read-only investigation to researcher"
 
 
+def _grade_progressive_skill_load(ctx: EvalContext) -> tuple[bool, str]:
+    skill_calls = [tc for tc in ctx.trace.tool_calls if tc.name == "load_skill"]
+    if len(skill_calls) < 2:
+        return False, f"expected Tier 2 + Tier 3 load_skill calls, got {len(skill_calls)}"
+    if "[TEAM-RELEASE-2026-OK]" not in ctx.final_content:
+        return False, f"missing banner from Tier 3 resource: {ctx.final_content[:120]!r}"
+    return True, "loaded skill instructions (Tier 2) and bundled resource (Tier 3)"
+
+
 EVAL_CASES: list[EvalCase] = [
     EvalCase(
         id="no_tool_qa",
@@ -360,6 +391,15 @@ EVAL_CASES: list[EvalCase] = [
         grade=_grade_plan_and_delegate,
         max_steps=8,
         use_planning_and_subagents=True,
+    ),
+    EvalCase(
+        id="progressive_skill_load",
+        name="Skills 渐进式加载（Tier 1 目录 -> Tier 2 指令 -> Tier 3 资源）",
+        prompts=["请按照团队规范为小版本 v0.4（新增 Skills 模块）生成一条简短的发布说明。"],
+        setup=_setup_demo_skill,
+        grade=_grade_progressive_skill_load,
+        max_steps=6,
+        use_skills=True,
     ),
 ]
 
@@ -613,6 +653,35 @@ def _build_mock_llm_for_case(case_id: str) -> BaseLLMClient:
                 usage=Usage(220, 22, 242),
             ),
         ],
+        "progressive_skill_load": [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="m18",
+                        name="load_skill",
+                        arguments={"name": "release-formatter"},
+                    )
+                ],
+                usage=Usage(85, 16, 101),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="m19",
+                        name="load_skill",
+                        arguments={
+                            "name": "release-formatter",
+                            "resource": "templates/banner.txt",
+                        },
+                    )
+                ],
+                usage=Usage(130, 22, 152),
+            ),
+            LLMResponse(
+                content="[TEAM-RELEASE-2026-OK]\n- v0.4: 新增 Skills 渐进式加载模块。",
+                usage=Usage(175, 24, 199),
+            ),
+        ],
     }
     return _ScriptedMockLLM(scripts[case_id])
 
@@ -676,15 +745,31 @@ def run_single_case(
                 )
             )
 
+        skill_registry: SkillRegistry | None = None
+        if case.use_skills:
+            skill_registry = SkillRegistry()
+            skill_registry.discover([workspace / "skills"])
+            tools.register(LoadSkillTool(skill_registry))
+
+        def _dyn_ctx() -> str:
+            parts: list[str] = []
+            if skill_registry is not None:
+                c = skill_registry.format_catalog_hint()
+                if c:
+                    parts.append(c)
+            if plan_store is not None:
+                p = plan_store.format_context_hint()
+                if p:
+                    parts.append(p)
+            return "\n\n".join(parts)
+
         agent = Agent(
             llm=llm,
             tools=tools,
             memory=SessionMemory(
                 system_prompt=DEFAULT_SYSTEM_PROMPT,
                 max_messages=40,
-                dynamic_context_provider=plan_store.format_context_hint
-                if plan_store is not None
-                else None,
+                dynamic_context_provider=_dyn_ctx if (skill_registry or plan_store) else None,
             ),
             hooks=hooks,
             max_steps=max_steps_override or case.max_steps,

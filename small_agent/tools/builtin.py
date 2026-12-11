@@ -499,10 +499,18 @@ class RunShellTool(BaseTool):
 
 
 def create_default_registry(
-    workspace_dir: str | Path = ".", max_output_chars: int = 8000
+    workspace_dir: str | Path = ".",
+    max_output_chars: int = 8000,
+    enable_offload: bool = True,
 ) -> ToolRegistry:
     """Create a ToolRegistry pre-populated with the 7 built-in Coding Agent tools."""
-    registry = ToolRegistry(max_output_chars=max_output_chars)
+    ws = Path(workspace_dir).resolve()
+    offload_dir = (ws / ".small_agent" / "tool_outputs") if enable_offload else None
+    registry = ToolRegistry(
+        max_output_chars=max_output_chars,
+        offload_dir=offload_dir,
+        workspace_dir=ws,
+    )
     registry.register(ListDirTool(workspace_dir))
     registry.register(FindFilesTool(workspace_dir))
     registry.register(GrepSearchTool(workspace_dir))

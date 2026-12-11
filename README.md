@@ -23,7 +23,7 @@ small-agent/
 │   │   ├── openai_compat.py     # OpenAI 兼容客户端（阻塞 + SSE 流式与增量 tool_calls 拼接）
 │   │   └── resilient.py         # ResilientLLMClient（指数退避 + Jitter + 降级 + 线程安全三态熔断）
 │   ├── tools/
-│   │   ├── base.py              # BaseTool / FunctionTool / ToolRegistry（安全执行、并发标注与输出截断）
+│   │   ├── base.py              # BaseTool / FunctionTool / ToolRegistry（安全执行、并发标注与大输出落盘卸载）
 │   │   ├── builtin.py           # 内置工具：list_dir, find_files, grep_search, read_file, write_file, edit_file, run_shell
 │   │   ├── planning.py          # PlanStore / UpdatePlanTool（显式任务规划与动态重规划）
 │   │   └── mcp.py               # StdioMCPClient / StreamableHTTPMCPClient / MCPTool / MCPManager
@@ -34,9 +34,11 @@ small-agent/
 │   │   ├── compacting.py        # CompactingMemory（按 Token 预算自动摘要压缩 + 手动 /compact）
 │   │   └── long_term.py         # LongTermMemoryStore + 长期记忆工具（remember / recall / forget）
 │   └── core/
-│       ├── hooks.py             # AgentHooks 生命周期钩子（ConsoleLoggerHook, ApprovalHook, TraceHook）
+│       ├── hooks.py             # AgentHooks 生命周期钩子（ConsoleLogger / Approval / Trace / LoopGuardHook）
 │       ├── subagent.py          # SubAgentSpec / DelegateTaskTool（上下文隔离的多 Agent 委派）
 │       └── agent.py             # Agent 主循环引擎（ReAct Loop + 只读工具并发批处理 + 因果屏障）
+├── docs/
+│   └── ARCHITECTURE_AND_EVOLUTION.md  # 项目从 0 到当前版本的完整演进与技术实现总结
 ├── evals/
 │   └── run_live_eval.py         # 真实模型评测套件（11 类核心场景 + Pass@k + Trace 落盘）
 └── tests/
@@ -47,7 +49,8 @@ small-agent/
     ├── test_planning_and_subagents.py  # 任务规划动态注入、子 Agent 权限/上下文隔离与嵌套深度测试
     ├── test_skills.py           # Skills 3 级渐进式加载、目录覆盖优先级与路径穿越防护测试
     ├── test_coding_tools_and_parallel.py  # find_files / grep_search / edit_file 与并行工具执行测试
-    └── test_resilient_llm.py    # 指数退避、Retry-After、模型降级、三态熔断与流式断流保护测试
+    ├── test_resilient_llm.py    # 指数退避、Retry-After、模型降级、三态熔断与流式断流保护测试
+    └── test_guards_and_offloading.py  # LoopGuardHook 防死循环与大工具输出落盘卸载测试
 ```
 
 ## 快速开始

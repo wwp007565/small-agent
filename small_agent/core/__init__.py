@@ -1,7 +1,14 @@
 """Agent core execution engine, lifecycle hooks, and sub-agent orchestration."""
 
 from small_agent.core.agent import Agent, AgentResult
-from small_agent.core.hooks import AgentHooks, ApprovalHook, ConsoleLoggerHook, TraceHook
+from small_agent.core.hooks import (
+    AgentHooks,
+    ApprovalHook,
+    ConsoleLoggerHook,
+    LoopAbortError,
+    LoopGuardHook,
+    TraceHook,
+)
 from small_agent.core.subagent import (
     DelegateTaskTool,
     SubAgentConsoleHook,
@@ -17,6 +24,8 @@ __all__ = [
     "ApprovalHook",
     "ConsoleLoggerHook",
     "DelegateTaskTool",
+    "LoopAbortError",
+    "LoopGuardHook",
     "SubAgentConsoleHook",
     "SubAgentRunRecord",
     "SubAgentSpec",

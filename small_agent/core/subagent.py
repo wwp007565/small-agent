@@ -218,7 +218,11 @@ class DelegateTaskTool(BaseTool):
         return True
 
     def _build_sub_registry(self, spec: SubAgentSpec) -> ToolRegistry:
-        sub_registry = ToolRegistry(max_output_chars=self.parent_tools.max_output_chars)
+        sub_registry = ToolRegistry(
+            max_output_chars=self.parent_tools.max_output_chars,
+            offload_dir=self.parent_tools.offload_dir,
+            workspace_dir=self.parent_tools.workspace_dir,
+        )
         # Never expose parent's `update_plan` or raw `delegate_task` directly
         forbidden = {"update_plan", self.name}
 

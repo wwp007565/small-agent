@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from small_agent.core.hooks import AgentHooks
+from small_agent.core.hooks import AgentHooks, LoopAbortError
 from small_agent.llm.base import BaseLLMClient
 from small_agent.memory.session import BaseMemory, SessionMemory
 from small_agent.schema import LLMResponse, Message, ToolCall, ToolResult, Usage
@@ -28,6 +28,7 @@ class AgentResult:
     steps: int
     usage: Usage = field(default_factory=Usage)
     stopped_by_max_steps: bool = False
+    stopped_reason: str | None = None
 
 
 class Agent:
@@ -77,27 +78,37 @@ class Agent:
         - Results, `after_tool_call` hooks, and memory appends preserve exact original order.
         """
         # 1. Pre-flight hooks on main thread
-        prepared: list[tuple[ToolCall, bool, bool]] = []
+        # Each entry: (tool_call, rejection_message_or_None, can_parallel)
+        prepared: list[tuple[ToolCall, str | None, bool]] = []
         for tc in tool_calls:
-            allowed = all(hook.before_tool_call(tc) for hook in self.hooks)
+            rejection: str | None = None
+            for hook in self.hooks:
+                verdict = hook.before_tool_call(tc)
+                if verdict is False:
+                    rejection = f"Tool call '{tc.name}' was rejected by user/policy hook."
+                    break
+                if isinstance(verdict, str) and verdict:
+                    rejection = verdict
+                    break
+            allowed = rejection is None
             can_parallel = (
                 self.parallel_tool_calls
                 and allowed
                 and self._is_call_concurrency_safe(tc)
             )
-            prepared.append((tc, allowed, can_parallel))
+            prepared.append((tc, rejection, can_parallel))
 
         # 2. Group consecutive concurrency-safe calls into parallel batches;
         #    mutating or rejected calls run individually in sequence.
         results: list[ToolResult | None] = [None] * len(tool_calls)
         i = 0
         while i < len(prepared):
-            tc, allowed, can_parallel = prepared[i]
-            if not allowed:
+            tc, rejection, can_parallel = prepared[i]
+            if rejection is not None:
                 results[i] = ToolResult(
                     tool_call_id=tc.id,
                     name=tc.name,
-                    output=f"Tool call '{tc.name}' was rejected by user/policy hook.",
+                    output=rejection,
                     is_error=True,
                 )
                 i += 1
@@ -197,7 +208,30 @@ class Agent:
                 )
 
             # Execute requested tool calls (parallel for read-only batches, serial for mutating)
-            for result in self._execute_tool_calls(response.tool_calls):
+            try:
+                tool_results = self._execute_tool_calls(response.tool_calls)
+            except LoopAbortError as exc:
+                # Keep conversation history protocol-valid by pairing every pending tool_call
+                abort_msg = f"[Stopped by LoopGuard] {exc}"
+                for tc in response.tool_calls:
+                    self.memory.add(
+                        Message(
+                            role="tool",
+                            content=abort_msg,
+                            tool_call_id=tc.id,
+                            name=tc.name,
+                        )
+                    )
+                self.memory.add(Message(role="assistant", content=abort_msg))
+                return AgentResult(
+                    content=abort_msg,
+                    steps=step,
+                    usage=total_usage,
+                    stopped_by_max_steps=False,
+                    stopped_reason="loop_detected",
+                )
+
+            for result in tool_results:
                 self.memory.add(
                     Message(
                         role="tool",
@@ -214,4 +248,5 @@ class Agent:
             steps=self.max_steps,
             usage=total_usage,
             stopped_by_max_steps=True,
+            stopped_reason="max_steps",
         )

@@ -31,6 +31,7 @@ from small_agent import (
     LLMResponse,
     LoadSkillTool,
     LongTermMemoryStore,
+    LoopGuardHook,
     MCPError,
     MCPManager,
     Message,
@@ -401,7 +402,9 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
         )
 
     stream_enabled = not args.no_stream
-    hooks = [ConsoleLoggerHook(stream=stream_enabled)]
+    hooks: list[Any] = [ConsoleLoggerHook(stream=stream_enabled)]
+    if not args.demo and not args.no_loop_guard:
+        hooks.append(LoopGuardHook())
     if args.trace:
         hooks.append(TraceHook(trace_path=args.trace, record_messages=True))
     if args.approve:
@@ -578,11 +581,12 @@ def run_once(agent: Agent, prompt: str) -> None:
         print(f"\n\033[31m[LLM Error]\033[0m {exc}", file=sys.stderr)
         sys.exit(1)
 
-    if not agent.stream or result.stopped_by_max_steps or not result.content:
+    if not agent.stream or result.stopped_reason or not result.content:
         print(f"\n\033[1;34m[Assistant]\033[0m\n{result.content}")
+    reason_suffix = f", stopped_reason={result.stopped_reason}" if result.stopped_reason else ""
     print(
         f"\n\033[90m(steps={result.steps}, total_tokens={result.usage.total_tokens}, "
-        f"max_steps_reached={result.stopped_by_max_steps})\033[0m"
+        f"max_steps_reached={result.stopped_by_max_steps}{reason_suffix})\033[0m"
     )
 
 
@@ -679,6 +683,11 @@ def main() -> None:
         action="store_true",
         help="Disable concurrent execution of read-only tool calls.",
     )
+    parser.add_argument(
+        "--no-loop-guard",
+        action="store_true",
+        help="Disable LoopGuardHook repetitive/ping-pong loop detection.",
+    )
     parser.add_argument("--env-file", default=".env", help="Path to .env file.")
     args = parser.parse_args()
 
@@ -712,7 +721,7 @@ def main() -> None:
                 continue
             try:
                 result = agent.run(user_input)
-                if not agent.stream or result.stopped_by_max_steps or not result.content:
+                if not agent.stream or result.stopped_reason or not result.content:
                     print(f"\n\033[1;34mAssistant>\033[0m\n{result.content}")
                 sub_tokens = (
                     rt.delegate_tool.total_usage.total_tokens
@@ -720,9 +729,10 @@ def main() -> None:
                     else 0
                 )
                 sub_suffix = f", subagent_tokens_total={sub_tokens}" if sub_tokens else ""
+                reason_suffix = f", stopped_reason={result.stopped_reason}" if result.stopped_reason else ""
                 print(
                     f"\033[90m(steps={result.steps}, total_tokens={result.usage.total_tokens}"
-                    f"{sub_suffix})\033[0m"
+                    f"{sub_suffix}{reason_suffix})\033[0m"
                 )
             except LLMError as exc:
                 print(f"\n\033[31m[LLM Error]\033[0m {exc}")

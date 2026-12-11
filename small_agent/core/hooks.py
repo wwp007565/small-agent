@@ -11,6 +11,10 @@ from typing import Any, Iterable
 from small_agent.schema import LLMResponse, Message, StreamEvent, ToolCall, ToolResult
 
 
+class LoopAbortError(RuntimeError):
+    """Raised by LoopGuardHook to gracefully abort a stuck Agent turn."""
+
+
 class AgentHooks:
     """Base lifecycle hook. Override only the callbacks you need."""
 
@@ -27,8 +31,8 @@ class AgentHooks:
     def after_llm_call(self, response: LLMResponse) -> None:
         pass
 
-    def before_tool_call(self, tool_call: ToolCall) -> bool:
-        """Return False to reject executing this tool call."""
+    def before_tool_call(self, tool_call: ToolCall) -> bool | str:
+        """Return True to allow, False to reject, or a non-empty str as a custom rejection reason."""
         return True
 
     def after_tool_call(self, tool_call: ToolCall, result: ToolResult) -> None:
@@ -261,4 +265,92 @@ class TraceHook(AgentHooks):
             is_error=result.is_error,
             latency_ms=latency_ms,
             output=result.output,
+        )
+
+
+class LoopGuardHook(AgentHooks):
+    """Detects repetitive tool loops and ping-pong oscillations.
+
+    Graduated intervention:
+      1. Strike 1..max_strikes-1 (Soft Reject): blocks the redundant tool call and
+         returns an explicit corrective hint to steer the model onto a new approach.
+      2. Strike >= max_strikes (Hard Abort): raises `LoopAbortError` so `Agent.run()`
+         exits cleanly and saves tokens instead of burning through `max_steps`.
+    """
+
+    def __init__(
+        self,
+        repeat_threshold: int = 3,
+        ping_pong_cycles: int = 2,
+        max_strikes: int = 2,
+        window_size: int = 12,
+    ) -> None:
+        self.repeat_threshold = max(2, repeat_threshold)
+        self.ping_pong_cycles = max(2, ping_pong_cycles)
+        self.max_strikes = max(1, max_strikes)
+        self.window_size = max(6, window_size)
+        self._history: list[tuple[str, str]] = []
+        self._strikes = 0
+        self.warnings: list[str] = []
+
+    def reset(self) -> None:
+        self._history.clear()
+        self._strikes = 0
+
+    def on_step_start(self, step: int) -> None:
+        # Reset per-turn loop state at the start of every `Agent.run()` turn
+        if step == 1:
+            self.reset()
+
+    @staticmethod
+    def _signature(tool_call: ToolCall) -> tuple[str, str]:
+        canonical_args = json.dumps(tool_call.arguments, sort_keys=True, ensure_ascii=False)
+        return (tool_call.name, canonical_args)
+
+    def _detect_loop(self, sig: tuple[str, str]) -> str | None:
+        # 1. Consecutive identical tool calls: [A, A] + incoming A -> repeat_threshold=3
+        needed = self.repeat_threshold - 1
+        if len(self._history) >= needed and all(prev == sig for prev in self._history[-needed:]):
+            return (
+                f"consecutive identical call '{sig[0]}' "
+                f"({self.repeat_threshold} times in a row)"
+            )
+
+        # 2. Ping-pong oscillation: [A, B, A] + incoming B (2 full cycles of A <-> B)
+        cycle_len = self.ping_pong_cycles * 2
+        candidate = [*self._history[-(cycle_len - 1) :], sig]
+        if len(candidate) == cycle_len:
+            a, b = candidate[0], candidate[1]
+            if a != b and all(
+                candidate[idx] == (a if idx % 2 == 0 else b) for idx in range(cycle_len)
+            ):
+                return (
+                    f"ping-pong oscillation between '{a[0]}' and '{b[0]}' "
+                    f"({self.ping_pong_cycles} cycles)"
+                )
+        return None
+
+    def before_tool_call(self, tool_call: ToolCall) -> bool | str:
+        sig = self._signature(tool_call)
+        reason = self._detect_loop(sig)
+
+        self._history.append(sig)
+        if len(self._history) > self.window_size:
+            self._history = self._history[-self.window_size :]
+
+        if reason is None:
+            return True
+
+        self._strikes += 1
+        self.warnings.append(reason)
+
+        if self._strikes >= self.max_strikes:
+            raise LoopAbortError(
+                f"Aborted after {self._strikes} loop detections: {reason}."
+            )
+
+        return (
+            f"Loop detected ({reason}). Stop repeating the exact same tool call; "
+            "inspect previous error messages or files, try a fundamentally different "
+            "approach, or explain the blocker directly to the user."
         )

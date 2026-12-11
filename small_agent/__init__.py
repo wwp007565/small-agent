@@ -1,7 +1,14 @@
 """small_agent: A minimal, extensible LLM Agent framework for learning."""
 
 from small_agent.core.agent import Agent, AgentResult
-from small_agent.core.hooks import AgentHooks, ApprovalHook, ConsoleLoggerHook, TraceHook
+from small_agent.core.hooks import (
+    AgentHooks,
+    ApprovalHook,
+    ConsoleLoggerHook,
+    LoopAbortError,
+    LoopGuardHook,
+    TraceHook,
+)
 from small_agent.core.subagent import (
     DelegateTaskTool,
     SubAgentRunRecord,
@@ -67,6 +74,8 @@ __all__ = [
     "LLMResponse",
     "LoadSkillTool",
     "LongTermMemoryStore",
+    "LoopAbortError",
+    "LoopGuardHook",
     "MCPError",
     "MCPManager",
     "MCPServerConfig",

@@ -9,7 +9,8 @@ from small_agent.core.subagent import (
     create_default_subagent_specs,
 )
 from small_agent.llm.base import BaseLLMClient
-from small_agent.llm.openai_compat import OpenAICompatClient
+from small_agent.llm.openai_compat import LLMError, OpenAICompatClient
+from small_agent.llm.resilient import CircuitBreaker, ResilientLLMClient, RetryPolicy
 from small_agent.memory.compacting import CompactingMemory
 from small_agent.memory.long_term import LongTermMemoryStore, register_memory_tools
 from small_agent.memory.session import BaseMemory, SessionMemory
@@ -55,12 +56,14 @@ __all__ = [
     "BaseMCPClient",
     "BaseMemory",
     "BaseTool",
+    "CircuitBreaker",
     "CompactingMemory",
     "ConsoleLoggerHook",
     "DelegateTaskTool",
     "EditFileTool",
     "FindFilesTool",
     "GrepSearchTool",
+    "LLMError",
     "LLMResponse",
     "LoadSkillTool",
     "LongTermMemoryStore",
@@ -72,6 +75,8 @@ __all__ = [
     "OpenAICompatClient",
     "PlanStep",
     "PlanStore",
+    "ResilientLLMClient",
+    "RetryPolicy",
     "SessionMemory",
     "SkillMeta",
     "SkillRegistry",

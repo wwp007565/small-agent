@@ -36,6 +36,8 @@ from small_agent import (
     Message,
     OpenAICompatClient,
     PlanStore,
+    ResilientLLMClient,
+    RetryPolicy,
     SessionMemory,
     SkillRegistry,
     StreamEvent,
@@ -172,6 +174,34 @@ def _print_compact_notice(before_tokens: int, after_tokens: int, _summary: str) 
     )
 
 
+def _print_retry_notice(
+    model: str, attempt: int, max_retries: int, delay: float, exc: Exception
+) -> None:
+    print(
+        f"\033[33m[LLM Retry]\033[0m {model} failed ({exc}), "
+        f"retrying in {delay:.1f}s ({attempt}/{max_retries})...",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _print_fallback_notice(from_model: str, to_model: str, exc: Exception) -> None:
+    print(
+        f"\033[35m[LLM Fallback]\033[0m {from_model} -> {to_model} ({exc})",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _print_circuit_skip_notice(model: str, remaining: float) -> None:
+    print(
+        f"\033[90m[LLM Circuit Open]\033[0m skipping {model} "
+        f"(cooldown {remaining:.0f}s left)",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 @dataclass
 class CLIRuntime:
     agent: Agent
@@ -201,22 +231,66 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
                 file=sys.stderr,
             )
             sys.exit(1)
-        llm = OpenAICompatClient(
+        max_retries = (
+            args.max_retries if args.max_retries is not None else config.llm_max_retries
+        )
+        retry_policy = RetryPolicy(
+            max_retries=max(0, max_retries),
+            base_delay=config.llm_retry_base_delay,
+            max_delay=config.llm_retry_max_delay,
+        )
+
+        primary_client = OpenAICompatClient(
             api_key=api_key,
             base_url=base_url,
             model=model,
             temperature=config.temperature,
             timeout=config.timeout,
         )
+        fallback_names = args.fallback_model if args.fallback_model else config.fallback_models
+        llm_chain: list[BaseLLMClient] = [primary_client]
+        for fb_model in fallback_names:
+            if fb_model and fb_model != model:
+                llm_chain.append(
+                    OpenAICompatClient(
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=fb_model,
+                        temperature=config.temperature,
+                        timeout=config.timeout,
+                    )
+                )
+
+        if len(llm_chain) > 1 or retry_policy.max_retries > 0:
+            llm = ResilientLLMClient(
+                clients=llm_chain,
+                retry_policy=retry_policy,
+                failure_threshold=config.llm_cb_failure_threshold,
+                cooldown_seconds=config.llm_cb_cooldown,
+                on_retry=_print_retry_notice,
+                on_fallback=_print_fallback_notice,
+                on_circuit_skip=_print_circuit_skip_notice,
+            )
+        else:
+            llm = primary_client
+
         subagent_model = args.subagent_model or config.subagent_model
         if subagent_model:
-            subagent_llm = OpenAICompatClient(
+            sub_primary = OpenAICompatClient(
                 api_key=api_key,
                 base_url=base_url,
                 model=subagent_model,
                 temperature=config.temperature,
                 timeout=config.timeout,
             )
+            if retry_policy.max_retries > 0:
+                subagent_llm = ResilientLLMClient(
+                    clients=[sub_primary],
+                    retry_policy=retry_policy,
+                    on_retry=_print_retry_notice,
+                )
+            else:
+                subagent_llm = sub_primary
 
     tools = create_default_registry(workspace_dir=workspace)
     system_prompt = DEFAULT_SYSTEM_PROMPT
@@ -532,6 +606,16 @@ def main() -> None:
     )
     parser.add_argument("--base-url", help="Override OPENAI_BASE_URL.")
     parser.add_argument("--model", help="Override OPENAI_MODEL.")
+    parser.add_argument(
+        "--fallback-model",
+        action="append",
+        help="Fallback model name when primary fails (can be repeated; overrides OPENAI_FALLBACK_MODELS).",
+    )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        help="Max exponential-backoff retries per model on transient errors (default: LLM_MAX_RETRIES or 3).",
+    )
     parser.add_argument("--max-steps", type=int, help="Override AGENT_MAX_STEPS.")
     parser.add_argument(
         "--trace",

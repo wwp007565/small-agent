@@ -20,7 +20,8 @@ small-agent/
 │   ├── config.py                # 环境变量与轻量 .env 加载
 │   ├── llm/
 │   │   ├── base.py              # BaseLLMClient 抽象基类（chat + chat_stream）
-│   │   └── openai_compat.py     # OpenAI 兼容客户端（阻塞 + SSE 流式与增量 tool_calls 拼接）
+│   │   ├── openai_compat.py     # OpenAI 兼容客户端（阻塞 + SSE 流式与增量 tool_calls 拼接）
+│   │   └── resilient.py         # ResilientLLMClient（指数退避 + Jitter + 降级 + 线程安全三态熔断）
 │   ├── tools/
 │   │   ├── base.py              # BaseTool / FunctionTool / ToolRegistry（安全执行、并发标注与输出截断）
 │   │   ├── builtin.py           # 内置工具：list_dir, find_files, grep_search, read_file, write_file, edit_file, run_shell
@@ -45,7 +46,8 @@ small-agent/
     ├── test_mcp.py              # Stdio & Streamable HTTP MCP 握手、工具发现、调用与错误恢复测试
     ├── test_planning_and_subagents.py  # 任务规划动态注入、子 Agent 权限/上下文隔离与嵌套深度测试
     ├── test_skills.py           # Skills 3 级渐进式加载、目录覆盖优先级与路径穿越防护测试
-    └── test_coding_tools_and_parallel.py  # find_files / grep_search / edit_file 与并行工具执行测试
+    ├── test_coding_tools_and_parallel.py  # find_files / grep_search / edit_file 与并行工具执行测试
+    └── test_resilient_llm.py    # 指数退避、Retry-After、模型降级、三态熔断与流式断流保护测试
 ```
 
 ## 快速开始
@@ -68,9 +70,8 @@ python3 -m unittest discover -s tests -v
 cp .env.example .env
 # 编辑 .env 填入 OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
 
-# 交互式对话（默认开启 SSE 流式、自动压缩、长期记忆、任务规划与 Sub-Agent）
-# 可选指定子 Agent 模型、嵌套深度上限与单次最大步数（也可在 .env 中配 SUBAGENT_MAX_DEPTH / SUBAGENT_MAX_STEPS）
-python3 cli.py --model deepseek-v4-pro --subagent-model deepseek-flash --subagent-max-depth 2 --subagent-max-steps 20
+# 交互式对话（主模型 + 备选降级模型 + 子 Agent 独立模型）
+python3 cli.py --model deepseek-v4-pro --fallback-model deepseek-flash --subagent-model deepseek-flash --subagent-max-depth 2 --subagent-max-steps 20
 
 # 单次任务（带高危工具人工确认 + 录制 JSONL Trace，含 TTFT 首字延迟）
 python3 cli.py --approve --trace traces/run.jsonl -p "列出当前目录并总结 README.md"

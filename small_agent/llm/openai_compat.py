@@ -1,7 +1,8 @@
 """OpenAI-compatible Chat Completions client built with Python stdlib.
 
 Supports both blocking JSON responses (`chat`) and Server-Sent Events streaming
-(`chat_stream`) with incremental `tool_calls` assembly.
+(`chat_stream`) with incremental `tool_calls` assembly and structured `LLMError`
+classification for retry/fallback middleware.
 Works with OpenAI, DeepSeek, Qwen (DashScope), SiliconFlow, OpenRouter,
 Ollama (/v1), vLLM, Gemini OpenAI-compat endpoints, etc.
 """
@@ -23,9 +24,39 @@ from small_agent.schema import (
     Usage,
 )
 
+RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
 
 class LLMError(RuntimeError):
-    """Raised when the LLM HTTP request fails or returns invalid data."""
+    """Structured error raised when an LLM HTTP request or SSE stream fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retry_after: float | None = None,
+        is_retryable: bool = False,
+        partial_stream: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+        self.is_retryable = is_retryable
+        self.partial_stream = partial_stream
+
+
+def _parse_retry_after(headers: Any) -> float | None:
+    if headers is None:
+        return None
+    raw = headers.get("Retry-After") or headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        seconds = float(str(raw).strip())
+        return seconds if seconds >= 0 else None
+    except ValueError:
+        return None
 
 
 class OpenAICompatClient(BaseLLMClient):
@@ -103,13 +134,20 @@ class OpenAICompatClient(BaseLLMClient):
                 raw_body = resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             raise self._http_error(exc) from exc
-        except urllib.error.URLError as exc:
-            raise LLMError(f"Network error calling {self.endpoint}: {exc.reason}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise LLMError(
+                f"Network error calling {self.endpoint}: {reason}",
+                is_retryable=True,
+            ) from exc
 
         try:
             data = json.loads(raw_body)
         except json.JSONDecodeError as exc:
-            raise LLMError(f"Invalid JSON response from LLM: {raw_body[:300]}") from exc
+            raise LLMError(
+                f"Invalid JSON response from LLM: {raw_body[:300]}",
+                is_retryable=True,
+            ) from exc
 
         return self._parse_response(data)
 
@@ -147,71 +185,94 @@ class OpenAICompatClient(BaseLLMClient):
                     resp = urllib.request.urlopen(retry_req, timeout=self.timeout)
                 except urllib.error.HTTPError as retry_exc:
                     raise self._http_error(retry_exc) from retry_exc
-                except urllib.error.URLError as retry_exc:
+                except (urllib.error.URLError, TimeoutError, OSError) as retry_exc:
+                    reason = getattr(retry_exc, "reason", retry_exc)
                     raise LLMError(
-                        f"Network error calling {self.endpoint}: {retry_exc.reason}"
+                        f"Network error calling {self.endpoint}: {reason}",
+                        is_retryable=True,
                     ) from retry_exc
             else:
                 raise err from exc
-        except urllib.error.URLError as exc:
-            raise LLMError(f"Network error calling {self.endpoint}: {exc.reason}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise LLMError(
+                f"Network error calling {self.endpoint}: {reason}",
+                is_retryable=True,
+            ) from exc
 
         content_parts: list[str] = []
         assembler = ToolCallStreamAssembler()
         finish_reason: str | None = None
         usage = Usage()
+        emitted_any_delta = False
 
-        with resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line or line.startswith(":"):
-                    # Empty SSE separator line or keep-alive comment (e.g. `: keep-alive`)
-                    continue
-                if not line.startswith("data:"):
-                    continue
+        try:
+            with resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if not line.startswith("data:"):
+                        continue
 
-                data_str = line[len("data:") :].strip()
-                if not data_str:
-                    continue
-                if data_str == "[DONE]":
-                    break
+                    data_str = line[len("data:") :].strip()
+                    if not data_str:
+                        continue
+                    if data_str == "[DONE]":
+                        break
 
-                try:
-                    chunk = json.loads(data_str)
-                except json.JSONDecodeError as exc:
-                    raise LLMError(f"Invalid SSE JSON chunk: {data_str[:300]}") from exc
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError as exc:
+                        raise LLMError(
+                            f"Invalid SSE JSON chunk: {data_str[:300]}",
+                            is_retryable=not emitted_any_delta,
+                            partial_stream=emitted_any_delta,
+                        ) from exc
 
-                # Usage may arrive on a trailing chunk whose `choices` list is empty
-                raw_usage = chunk.get("usage")
-                if isinstance(raw_usage, dict):
-                    usage = Usage(
-                        prompt_tokens=int(raw_usage.get("prompt_tokens", 0) or 0),
-                        completion_tokens=int(raw_usage.get("completion_tokens", 0) or 0),
-                        total_tokens=int(raw_usage.get("total_tokens", 0) or 0),
-                    )
+                    # Usage may arrive on a trailing chunk whose `choices` list is empty
+                    raw_usage = chunk.get("usage")
+                    if isinstance(raw_usage, dict):
+                        usage = Usage(
+                            prompt_tokens=int(raw_usage.get("prompt_tokens", 0) or 0),
+                            completion_tokens=int(raw_usage.get("completion_tokens", 0) or 0),
+                            total_tokens=int(raw_usage.get("total_tokens", 0) or 0),
+                        )
 
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
 
-                choice = choices[0]
-                if choice.get("finish_reason") is not None:
-                    finish_reason = choice.get("finish_reason")
+                    choice = choices[0]
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = choice.get("finish_reason")
 
-                delta = choice.get("delta") or {}
+                    delta = choice.get("delta") or {}
 
-                reasoning_delta = delta.get("reasoning_content")
-                if reasoning_delta:
-                    yield StreamEvent(type="reasoning_delta", text=str(reasoning_delta))
+                    reasoning_delta = delta.get("reasoning_content")
+                    if reasoning_delta:
+                        emitted_any_delta = True
+                        yield StreamEvent(type="reasoning_delta", text=str(reasoning_delta))
 
-                text_delta = delta.get("content")
-                if text_delta:
-                    text_str = str(text_delta)
-                    content_parts.append(text_str)
-                    yield StreamEvent(type="text_delta", text=text_str)
+                    text_delta = delta.get("content")
+                    if text_delta:
+                        emitted_any_delta = True
+                        text_str = str(text_delta)
+                        content_parts.append(text_str)
+                        yield StreamEvent(type="text_delta", text=text_str)
 
-                for delta_tc in delta.get("tool_calls") or []:
-                    yield assembler.feed(delta_tc)
+                    for delta_tc in delta.get("tool_calls") or []:
+                        emitted_any_delta = True
+                        yield assembler.feed(delta_tc)
+        except LLMError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise LLMError(
+                f"Stream interrupted calling {self.endpoint}: {reason}",
+                is_retryable=not emitted_any_delta,
+                partial_stream=emitted_any_delta,
+            ) from exc
 
         final_response = LLMResponse(
             content="".join(content_parts),
@@ -227,8 +288,13 @@ class OpenAICompatClient(BaseLLMClient):
             err_body = exc.read().decode("utf-8", errors="replace")
         except Exception:
             pass
+        retry_after = _parse_retry_after(getattr(exc, "headers", None))
+        is_retryable = exc.code in RETRYABLE_HTTP_STATUS_CODES
         return LLMError(
-            f"HTTP {exc.code} from {self.endpoint}: {err_body or exc.reason}"
+            f"HTTP {exc.code} from {self.endpoint}: {err_body or exc.reason}",
+            status_code=exc.code,
+            retry_after=retry_after,
+            is_retryable=is_retryable,
         )
 
     @staticmethod

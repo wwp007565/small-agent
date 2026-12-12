@@ -7,6 +7,7 @@
 ```text
 small-agent/
 ├── cli.py                       # 终端入口（交互 REPL / 单轮执行 / --demo 离线演示）
+├── web.py                       # 极简 Web UI 入口（HTTP + SSE 流式前端 / 实时任务板 / 浏览器审批）
 ├── .env.example                 # 环境变量配置模板
 ├── mcp_servers.example.json     # 标准 MCP Server 配置模板（兼容 Claude Desktop / Cursor 格式）
 ├── mcp_examples/
@@ -33,11 +34,14 @@ small-agent/
 │   │   ├── session.py           # BaseMemory / SessionMemory（滑动窗口 + 动态上下文注入 + JSON 持久化）
 │   │   ├── compacting.py        # CompactingMemory（按 Token 预算自动摘要压缩 + 手动 /compact）
 │   │   └── long_term.py         # LongTermMemoryStore + 长期记忆工具（remember / recall / forget）
-│   └── core/
-│       ├── hooks.py             # AgentHooks 生命周期钩子（ConsoleLogger / Approval / Trace / LoopGuardHook）
-│       ├── subagent.py          # SubAgentSpec / DelegateTaskTool（上下文隔离的多 Agent 委派）
-│       ├── trace_viewer.py      # Trace JSONL -> 单文件交互式 HTML 瀑布流时间线渲染器
-│       └── agent.py             # Agent 主循环引擎（ReAct Loop + 只读工具并发批处理 + 因果屏障）
+│   ├── core/
+│   │   ├── hooks.py             # AgentHooks 生命周期钩子（ConsoleLogger / Approval / Trace / LoopGuardHook）
+│   │   ├── subagent.py          # SubAgentSpec / DelegateTaskTool（上下文隔离的多 Agent 委派）
+│   │   ├── trace_viewer.py      # Trace JSONL -> 单文件交互式 HTML 瀑布流时间线渲染器
+│   │   └── agent.py             # Agent 主循环引擎（ReAct Loop + 只读工具并发批处理 + 因果屏障）
+│   └── web/
+│       ├── server.py            # 零依赖 HTTP/SSE 后端（WebSessionService / WebEventHook / WebApprovalHook）
+│       └── index.html           # 零构建单页前端（流式气泡 / 工具卡片 / 实时任务板 / 审批交互）
 ├── docs/
 │   └── ARCHITECTURE_AND_EVOLUTION.md  # 项目从 0 到当前版本的完整演进与技术实现总结
 ├── evals/
@@ -52,7 +56,8 @@ small-agent/
     ├── test_coding_tools_and_parallel.py  # find_files / grep_search / edit_file 与并行工具执行测试
     ├── test_resilient_llm.py    # 指数退避、Retry-After、模型降级、三态熔断与流式断流保护测试
     ├── test_guards_and_offloading.py  # LoopGuardHook 防死循环与大工具输出落盘卸载测试
-    └── test_trace_viewer.py     # Trace JSONL 解析与单文件 HTML 瀑布流渲染测试
+    ├── test_trace_viewer.py     # Trace JSONL 解析与单文件 HTML 瀑布流渲染测试
+    └── test_web_server.py       # Web UI SSE 流式推送、浏览器审批与会话管理测试
 ```
 
 ## 快速开始
@@ -87,6 +92,10 @@ python3 cli.py --mcp-config mcp_servers.example.json
 # 体验 Streamable HTTP 远程传输：先在终端 1 启动本地 HTTP MCP 服务
 python3 mcp_examples/demo_http_server.py --port 8765
 # 再把 mcp_servers.example.json 中 remote_demo 的 "disabled": true 去掉后运行 cli.py
+
+# 启动极简 Web UI（浏览器打开 http://127.0.0.1:8080，支持离线 --demo 与浏览器 --approve 审批）
+python3 web.py --demo
+python3 web.py --model deepseek-flash --approve --port 8080
 ```
 
 ### 4. 运行真实模型评测集（Eval）

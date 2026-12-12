@@ -13,7 +13,7 @@
 2. **一切能力皆可 Tool 化**：文件读写、长期记忆、任务规划、MCP 外部工具、Skills 加载、甚至整个 Sub-Agent 都统一抽象为 `BaseTool`，核心循环几乎零侵入。
 3. **Hook 切面解耦横切关注点**：日志打印、Token 统计、JSONL Trace + TTFT 录制、高危操作人工审批全部通过 `AgentHooks` 外挂，不污染执行引擎。
 4. **错误即观察（Error as Observation）**：工具异常、JSON 解析失败、MCP 报错、Hook 拒绝均不崩溃进程，而是转为 `ToolResult(is_error=True)` 反馈给模型触发自纠错。
-5. **确定性单测 + 真实评测双轨验证**：离线单测用 Mock / 假时钟 / 假 `sleep` 毫秒级跑完（当前 **54 个单元测试**）；真实模型行为用隔离临时目录的评测套件按状态与轨迹自动判分（当前 **11 类评测场景**）。
+5. **确定性单测 + 真实评测双轨验证**：离线单测用 Mock / 假时钟 / 假 `sleep` 毫秒级跑完（当前 **59 个单元测试**）；真实模型行为用隔离临时目录的评测套件按状态与轨迹自动判分（当前 **11 类评测场景**）。
 
 ---
 
@@ -220,7 +220,18 @@ flowchart TD
   - **多轮 & 并发 Span 聚合**（`parse_trace_jsonl`）：自动识别多轮会话 Turn/Step、按 `tool_call_id` 精确配对并行工具 Span、汇总平均 TTFT 与 Token 分布。
   - **零依赖单文件 HTML 渲染**（`render_trace_html` / `render_trace_file` / `render_trace_dir`）：内联 CSS + 原生 JS + 内联 SVG，包含顶部总览指标卡、按时间轴绘制的瀑布流（LLM 条内拆分 TTFT 等待段与生成段，工具报错标红）、筛选胶囊（All/LLM/Tools/Errors）、每步 Token 堆叠柱状图以及点击展开的 Span 详情检查器（含完整 `messages` 折叠面板与 `</script>` 防注入转义）。
   - **CLI 与评测联动**：支持 `python3 -m small_agent.core.trace_viewer <file_or_dir>` 一键生成单文件或目录汇总 `index.html`；`evals/run_live_eval.py --html` 跑完评测后自动生成全套可视化报告。
-  - **测试覆盖**：新增 `tests/test_trace_viewer.py`（全量单测增至 **54 个**）。
+  - **测试覆盖**：新增 `tests/test_trace_viewer.py`。
+
+---
+
+### Stage 12（v0.12）：极简 Web UI（零依赖 HTTP + SSE 流式前端）
+
+- **解决的问题**：验证 `Agent` 内核与终端 CLI 完全解耦，提供更直观的流式气泡、可折叠工具调用卡片、实时任务板与浏览器内人工审批交互。
+- **技术方案**（`small_agent/web/server.py`、`small_agent/web/index.html`、`web.py`）：
+  - **Hook 桥接队列**：`WebEventHook` 将 `Agent` 生命周期事件（`step_start`、`reasoning_delta`、`text_delta`、`tool_call`、`tool_result`、`plan_update`、`done`）推入线程安全 `queue.Queue`，HTTP 线程实时以标准 SSE 帧（`event: ...\ndata: ...\n\n` + `: keep-alive` 心跳）流式刷给浏览器，`Agent.run()` 零改动。
+  - **浏览器人工审批**：`WebApprovalHook` 拦截敏感工具时通过 SSE 推送 `approval_request` 并阻塞等待 `threading.Event`；用户在前端点击 Allow / Reject 调用 `POST /api/approve` 立即解除阻塞（带超时防挂死）。
+  - **零构建单页前端**：纯 HTML/CSS/JS 使用 `fetch` + `ReadableStream` 逐帧解析 SSE，支持思考过程折叠、工具执行状态卡片（Running/OK/Error）、右侧实时任务板/Skills/长期记忆/工具侧边栏，以及顶部手动 `Compact` 与 `Clear` 按钮。
+  - **测试覆盖**：新增 `tests/test_web_server.py`（全量单测增至 **59 个**）。
 
 ---
 

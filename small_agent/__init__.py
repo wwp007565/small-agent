@@ -1,6 +1,12 @@
 """small_agent: A minimal, extensible LLM Agent framework for learning."""
 
 from small_agent.core.agent import Agent, AgentResult
+from small_agent.core.checkpoints import (
+    Checkpoint,
+    CheckpointHook,
+    CheckpointManager,
+    FileSnapshot,
+)
 from small_agent.core.hooks import (
     AgentHooks,
     ApprovalHook,
@@ -9,6 +15,7 @@ from small_agent.core.hooks import (
     LoopGuardHook,
     TraceHook,
 )
+from small_agent.core.permissions import PermissionPolicy, PermissionResult
 from small_agent.core.subagent import (
     DelegateTaskTool,
     SubAgentRunRecord,
@@ -69,11 +76,15 @@ __all__ = [
     "BaseMCPClient",
     "BaseMemory",
     "BaseTool",
+    "Checkpoint",
+    "CheckpointHook",
+    "CheckpointManager",
     "CircuitBreaker",
     "CompactingMemory",
     "ConsoleLoggerHook",
     "DelegateTaskTool",
     "EditFileTool",
+    "FileSnapshot",
     "FindFilesTool",
     "GrepSearchTool",
     "LLMError",
@@ -88,6 +99,8 @@ __all__ = [
     "MCPTool",
     "Message",
     "OpenAICompatClient",
+    "PermissionPolicy",
+    "PermissionResult",
     "PlanStep",
     "PlanStore",
     "ResilientLLMClient",

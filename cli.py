@@ -25,6 +25,8 @@ from small_agent import (
     Agent,
     ApprovalHook,
     BaseLLMClient,
+    CheckpointHook,
+    CheckpointManager,
     CompactingMemory,
     ConsoleLoggerHook,
     DelegateTaskTool,
@@ -36,6 +38,7 @@ from small_agent import (
     MCPManager,
     Message,
     OpenAICompatClient,
+    PermissionPolicy,
     PlanStore,
     ResilientLLMClient,
     RetryPolicy,
@@ -211,6 +214,8 @@ class CLIRuntime:
     plan_store: PlanStore | None
     delegate_tool: DelegateTaskTool | None
     skill_registry: SkillRegistry | None
+    checkpoint_manager: CheckpointManager | None
+    policy: PermissionPolicy | None
     dynamic_context_provider: Callable[[], str] | None
 
 
@@ -337,6 +342,15 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
         if discovered:
             tools.register(LoadSkillTool(skill_registry))
 
+    policy: PermissionPolicy | None = None
+    if not args.demo:
+        policy_file = getattr(args, "policy_file", None)
+        policy = PermissionPolicy.from_json_file(policy_file) if policy_file else PermissionPolicy()
+
+    checkpoint_manager: CheckpointManager | None = None
+    if not args.demo:
+        checkpoint_manager = CheckpointManager(workspace_dir=workspace)
+
     delegate_tool: DelegateTaskTool | None = None
     if not args.demo and not args.no_subagents:
         subagent_max_depth = (
@@ -354,7 +368,9 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
             coder_llm=subagent_llm,
             max_steps=subagent_max_steps,
         )
-        sub_hooks = [ApprovalHook()] if args.approve else []
+        sub_hooks: list[Any] = [ApprovalHook(policy=policy, require_approval=args.approve)]
+        if checkpoint_manager is not None:
+            sub_hooks.append(CheckpointHook(checkpoint_manager))
         delegate_tool = DelegateTaskTool(
             default_llm=llm,
             parent_tools=tools,
@@ -407,8 +423,13 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
         hooks.append(LoopGuardHook())
     if args.trace:
         hooks.append(TraceHook(trace_path=args.trace, record_messages=True))
-    if args.approve:
+    if policy is not None:
+        hooks.append(ApprovalHook(policy=policy, require_approval=args.approve))
+    elif args.approve:
         hooks.append(ApprovalHook())
+    if checkpoint_manager is not None:
+        # Mount CheckpointHook AFTER policy/approval/loop-guard hooks
+        hooks.append(CheckpointHook(checkpoint_manager))
 
     agent = Agent(
         llm=llm,
@@ -426,6 +447,8 @@ def build_agent(args: argparse.Namespace) -> CLIRuntime:
         plan_store=plan_store,
         delegate_tool=delegate_tool,
         skill_registry=skill_registry,
+        checkpoint_manager=checkpoint_manager,
+        policy=policy,
         dynamic_context_provider=dynamic_provider,
     )
 
@@ -445,6 +468,8 @@ def handle_slash_command(cmd: str, rt: CLIRuntime) -> bool:
             "  /tools          List registered tools\n"
             "  /skills         List discovered skills (Tier 1 catalog & loaded status)\n"
             "  /plan           Show current task plan & progress\n"
+            "  /checkpoints    List recorded file edit checkpoints\n"
+            "  /undo [id]      Undo last file edit (or roll back through checkpoint id)\n"
             "  /subagents      Show available sub-agent roles & delegation stats\n"
             "  /mcp            List connected MCP servers and their tools\n"
             "  /history        Show message count & estimated tokens in current session\n"
@@ -476,6 +501,31 @@ def handle_slash_command(cmd: str, rt: CLIRuntime) -> bool:
             print("Planning is disabled.")
         else:
             print(rt.plan_store.format_markdown())
+    elif action == "/checkpoints":
+        if rt.checkpoint_manager is None:
+            print("Checkpoints are disabled.")
+        else:
+            cps = rt.checkpoint_manager.list_checkpoints()
+            if not cps:
+                print("No file edit checkpoints recorded yet.")
+            else:
+                print(f"Checkpoints ({len(cps)}):")
+                for cp in cps:
+                    kind = "modified" if cp["existed"] else "created"
+                    print(f"  #{cp['id']} [{cp['tool_name']}] {cp['path']} ({kind})")
+    elif action == "/undo":
+        if rt.checkpoint_manager is None:
+            print("Checkpoints are disabled.")
+        else:
+            try:
+                res = (
+                    rt.checkpoint_manager.restore_to(int(arg))
+                    if arg
+                    else rt.checkpoint_manager.undo_last()
+                )
+                print("Undone:", ", ".join(res["actions"]))
+            except (ValueError, IndexError, KeyError) as exc:
+                print(f"Undo failed: {exc}")
     elif action == "/subagents":
         if rt.delegate_tool is None:
             print("Sub-agents are disabled (remove --no-subagents to enable).")
@@ -687,6 +737,10 @@ def main() -> None:
         "--no-loop-guard",
         action="store_true",
         help="Disable LoopGuardHook repetitive/ping-pong loop detection.",
+    )
+    parser.add_argument(
+        "--policy-file",
+        help="Optional JSON file extending Allow/Ask/Deny PermissionPolicy rules.",
     )
     parser.add_argument("--env-file", default=".env", help="Path to .env file.")
     args = parser.parse_args()

@@ -305,6 +305,7 @@
 
     <form class="composer" id="chat-form">
       <textarea id="input" rows="1" placeholder="输入你的任务... (Enter 发送, Shift+Enter 换行)"></textarea>
+      <button class="btn btn-danger" type="button" id="btn-stop" style="display:none">停止</button>
       <button class="btn btn-primary" type="submit" id="btn-send">发送</button>
     </form>
   </section>
@@ -314,6 +315,14 @@
       <h3><span>Task Plan</span><span id="plan-count">0/0</span></h3>
       <div id="plan-goal" class="muted" style="margin-bottom:6px"></div>
       <ul class="plan-list" id="plan-list"><li class="muted">暂无活跃任务计划</li></ul>
+    </div>
+
+    <div class="side-card">
+      <h3><span>Checkpoints</span><span id="cp-count">0</span></h3>
+      <div id="cp-list"><div class="muted">暂无文件修改快照</div></div>
+      <div style="margin-top:8px">
+        <button class="btn" id="btn-undo" style="width:100%" disabled>Undo Last Edit</button>
+      </div>
     </div>
 
     <div class="side-card">
@@ -338,8 +347,10 @@ const messagesEl = document.getElementById("messages");
 const formEl = document.getElementById("chat-form");
 const inputEl = document.getElementById("input");
 const sendBtn = document.getElementById("btn-send");
+const stopBtn = document.getElementById("btn-stop");
 const clearBtn = document.getElementById("btn-clear");
 const compactBtn = document.getElementById("btn-compact");
+const undoBtn = document.getElementById("btn-undo");
 
 let isStreaming = false;
 
@@ -427,6 +438,22 @@ function renderState(state) {
   for (const t of tools) {
     toolList.appendChild(el("span", "tag", t));
   }
+
+  const cpList = document.getElementById("cp-list");
+  cpList.innerHTML = "";
+  const cps = state.checkpoints || [];
+  document.getElementById("cp-count").textContent = String(cps.length);
+  undoBtn.disabled = isStreaming || cps.length === 0;
+  if (!cps.length) {
+    cpList.appendChild(el("div", "muted", "暂无文件修改快照"));
+  } else {
+    for (const cp of cps.slice(-5).reverse()) {
+      const row = el("div", "mem-item");
+      row.appendChild(el("div", "mem-topic", `#${cp.id} ${cp.tool_name}`));
+      row.appendChild(el("div", "", cp.path));
+      cpList.appendChild(row);
+    }
+  }
 }
 
 async function fetchState() {
@@ -437,8 +464,11 @@ async function fetchState() {
 function setBusy(busy) {
   isStreaming = busy;
   sendBtn.disabled = busy;
+  sendBtn.style.display = busy ? "none" : "";
+  stopBtn.style.display = busy ? "" : "none";
   clearBtn.disabled = busy;
   compactBtn.disabled = busy;
+  undoBtn.disabled = busy || document.getElementById("cp-count").textContent === "0";
 }
 
 function appendUserMessage(text) {
@@ -650,6 +680,31 @@ compactBtn.addEventListener("click", async () => {
       : (data.message || "当前消息较少，暂无需压缩");
     const box = el("div", "msg msg-assistant");
     box.appendChild(el("div", "msg-meta", `[Compact] ${note}`));
+    messagesEl.appendChild(box);
+    scrollToBottom();
+  }
+});
+
+stopBtn.addEventListener("click", async () => {
+  stopBtn.disabled = true;
+  try {
+    await fetch("/api/cancel", { method: "POST" });
+  } finally {
+    stopBtn.disabled = false;
+  }
+});
+
+undoBtn.addEventListener("click", async () => {
+  const res = await fetch("/api/undo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (res.ok) {
+    const data = await res.json();
+    if (data.state) renderState(data.state);
+    const box = el("div", "msg msg-assistant");
+    box.appendChild(el("div", "msg-meta", `[Undo] ${(data.actions || []).join(", ")}`));
     messagesEl.appendChild(box);
     scrollToBottom();
   }

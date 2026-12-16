@@ -13,7 +13,7 @@
 2. **一切能力皆可 Tool 化**：文件读写、长期记忆、任务规划、MCP 外部工具、Skills 加载、甚至整个 Sub-Agent 都统一抽象为 `BaseTool`，核心循环几乎零侵入。
 3. **Hook 切面解耦横切关注点**：日志打印、Token 统计、JSONL Trace + TTFT 录制、高危操作人工审批全部通过 `AgentHooks` 外挂，不污染执行引擎。
 4. **错误即观察（Error as Observation）**：工具异常、JSON 解析失败、MCP 报错、Hook 拒绝均不崩溃进程，而是转为 `ToolResult(is_error=True)` 反馈给模型触发自纠错。
-5. **确定性单测 + 真实评测双轨验证**：离线单测用 Mock / 假时钟 / 假 `sleep` 毫秒级跑完（当前 **59 个单元测试**）；真实模型行为用隔离临时目录的评测套件按状态与轨迹自动判分（当前 **11 类评测场景**）。
+5. **确定性单测 + 真实评测双轨验证**：离线单测用 Mock / 假时钟 / 假 `sleep` 毫秒级跑完（当前 **65 个单元测试**）；真实模型行为用隔离临时目录的评测套件按状态与轨迹自动判分（当前 **11 类评测场景**）。
 
 ---
 
@@ -231,7 +231,25 @@ flowchart TD
   - **Hook 桥接队列**：`WebEventHook` 将 `Agent` 生命周期事件（`step_start`、`reasoning_delta`、`text_delta`、`tool_call`、`tool_result`、`plan_update`、`done`）推入线程安全 `queue.Queue`，HTTP 线程实时以标准 SSE 帧（`event: ...\ndata: ...\n\n` + `: keep-alive` 心跳）流式刷给浏览器，`Agent.run()` 零改动。
   - **浏览器人工审批**：`WebApprovalHook` 拦截敏感工具时通过 SSE 推送 `approval_request` 并阻塞等待 `threading.Event`；用户在前端点击 Allow / Reject 调用 `POST /api/approve` 立即解除阻塞（带超时防挂死）。
   - **零构建单页前端**：纯 HTML/CSS/JS 使用 `fetch` + `ReadableStream` 逐帧解析 SSE，支持思考过程折叠、工具执行状态卡片（Running/OK/Error）、右侧实时任务板/Skills/长期记忆/工具侧边栏，以及顶部手动 `Compact` 与 `Clear` 按钮。
-  - **测试覆盖**：新增 `tests/test_web_server.py`（全量单测增至 **59 个**）。
+  - **测试覆盖**：新增 `tests/test_web_server.py`。
+
+---
+
+### Stage 13（v0.13）：生产级安全与交互控制（权限引擎 + 优雅取消 + 文件回滚）
+
+- **解决的问题**：一刀切审批会导致只读命令频频弹窗；长流式输出或失控任务无法中途优雅终止；Coding Agent 改坏文件后缺少一键撤回保障。
+- **技术方案**：
+  1. **分级权限引擎 `PermissionPolicy`**（`small_agent/core/permissions.py`）：
+     - 严格按 **Deny → Allow → Ask** 优先级评估每次工具调用，CLI `ApprovalHook` 与 Web `WebApprovalHook` 共用同一引擎（支持 `--policy-file` 加载自定义 JSON 规则）。
+     - **Deny 始终生效**（即使未开 `--approve`）：硬拦截 `.env` / SSH 密钥 / `.pem` 等敏感文件读写与高危 Shell 模式（`rm -rf /`、`curl | bash` 等）。
+     - **Allow 自动放行**：只读工具与未含拼接/重定向符号（`;`、`&&`、`||`、`|`、`>`、`$(`）的安全只读命令（如 `git status`、`python3 -m unittest`）免弹窗。
+  2. **优雅取消 / 中途打断**（`small_agent/core/agent.py`、`web/server.py`、`web/index.html`）：
+     - `Agent.run(user_input, cancel_event=...)` 在步前、流式逐 chunk、工具批处理前检测取消信号，并捕获 CLI `Ctrl+C`；取消时保留已输出部分文本并自动补齐挂起 `tool_calls` 的 `role="tool"` 记录，确保后续轮次可继续正常对话。
+     - Web UI 新增 `POST /api/cancel` 与红色 **停止** 按钮，点击时同步唤醒阻塞中的 `WebApprovalHook`。
+  3. **文件快照与一键回滚 `CheckpointManager` / `CheckpointHook`**（`small_agent/core/checkpoints.py`）：
+     - 挂载在权限与防死循环 Hook **之后**，仅在已放行的 `write_file` / `edit_file` 执行前自动捕获原文件快照（记录是否存在与原始字节）。
+     - CLI 新增 `/checkpoints` 与 `/undo [id]`；Web UI 新增 `POST /api/undo` 与右侧 Checkpoints 卡片（一键 Undo Last Edit），新建文件撤回时自动删除，修改文件撤回时逐字节还原。
+  - **测试覆盖**：新增 `tests/test_safety_and_control.py`（全量单测增至 **65 个**）。
 
 ---
 

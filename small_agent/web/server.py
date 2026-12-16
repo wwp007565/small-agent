@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from small_agent.core.agent import Agent
+from small_agent.core.checkpoints import CheckpointHook, CheckpointManager
 from small_agent.core.hooks import AgentHooks
+from small_agent.core.permissions import PermissionPolicy
 from small_agent.core.subagent import DelegateTaskTool
 from small_agent.llm.openai_compat import LLMError
 from small_agent.memory.compacting import CompactingMemory
@@ -118,7 +120,7 @@ class WebEventHook(AgentHooks):
 
 
 class WebApprovalHook(AgentHooks):
-    """Browser-based human-in-the-loop gate paired with POST /api/approve."""
+    """Policy-aware browser human-in-the-loop gate paired with POST /api/approve."""
 
     def __init__(
         self,
@@ -126,17 +128,32 @@ class WebApprovalHook(AgentHooks):
         pending_map: dict[str, PendingApproval],
         pending_lock: threading.Lock,
         sensitive_tools: Iterable[str] = ("run_shell", "write_file", "edit_file"),
+        policy: PermissionPolicy | None = None,
+        require_approval: bool = True,
+        cancel_event: threading.Event | None = None,
         timeout: float = 120.0,
     ) -> None:
         self._queue = event_queue
         self._pending_map = pending_map
         self._pending_lock = pending_lock
         self.sensitive_tools = set(sensitive_tools)
+        self.policy = policy
+        self.require_approval = require_approval
+        self.cancel_event = cancel_event
         self.timeout = timeout
 
     def before_tool_call(self, tool_call: ToolCall) -> bool | str:
-        if tool_call.name not in self.sensitive_tools:
-            return True
+        if self.policy is not None:
+            verdict = self.policy.evaluate(tool_call)
+            if verdict.decision == "deny":
+                return f"Denied by security policy: {verdict.reason}"
+            if verdict.decision == "allow":
+                return True
+            if not self.require_approval:
+                return True
+        else:
+            if not self.require_approval or tool_call.name not in self.sensitive_tools:
+                return True
 
         approval_id = f"apr_{uuid.uuid4().hex[:10]}"
         pending = PendingApproval(
@@ -163,6 +180,8 @@ class WebApprovalHook(AgentHooks):
         with self._pending_lock:
             self._pending_map.pop(approval_id, None)
 
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return "[Cancelled by user]"
         if not decided:
             return f"Tool call '{tool_call.name}' timed out waiting for Web UI approval."
         if not pending.approved:
@@ -198,6 +217,8 @@ class WebSessionService:
         demo_mode: bool = False,
         require_approval: bool = False,
         approval_timeout: float = 120.0,
+        policy: PermissionPolicy | None = None,
+        checkpoint_manager: CheckpointManager | None = None,
         plan_store: PlanStore | None = None,
         ltm_store: LongTermMemoryStore | None = None,
         skill_registry: SkillRegistry | None = None,
@@ -209,6 +230,8 @@ class WebSessionService:
         self.demo_mode = demo_mode
         self.require_approval = require_approval
         self.approval_timeout = approval_timeout
+        self.policy = policy
+        self.checkpoint_manager = checkpoint_manager
         self.plan_store = plan_store
         self.ltm_store = ltm_store
         self.skill_registry = skill_registry
@@ -218,6 +241,7 @@ class WebSessionService:
         self._run_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending_approvals: dict[str, PendingApproval] = {}
+        self._active_cancel: threading.Event | None = None
         self._base_hooks = list(agent.hooks)
 
     def get_state(self) -> dict[str, Any]:
@@ -288,6 +312,11 @@ class WebSessionService:
             "memories": memories_info,
             "mcp": mcp_info,
             "subagents": subagent_info,
+            "checkpoints": (
+                self.checkpoint_manager.list_checkpoints()
+                if self.checkpoint_manager is not None
+                else []
+            ),
         }
 
     def resolve_approval(self, approval_id: str, approved: bool) -> bool:
@@ -298,6 +327,35 @@ class WebSessionService:
         pending.approved = bool(approved)
         pending.event.set()
         return True
+
+    def cancel_active_run(self) -> bool:
+        """Signal the currently running Agent turn to stop gracefully."""
+        cancel_ev = self._active_cancel
+        if cancel_ev is None or not self._run_lock.locked():
+            return False
+        cancel_ev.set()
+        # Unblock any pending browser approval gate immediately
+        with self._pending_lock:
+            for pending in self._pending_approvals.values():
+                pending.approved = False
+                pending.event.set()
+        return True
+
+    def undo_checkpoint(self, checkpoint_id: int | None = None) -> dict[str, Any]:
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("Cannot undo while an agent turn is running.")
+        try:
+            if self.checkpoint_manager is None:
+                raise RuntimeError("Checkpoints are disabled.")
+            result = (
+                self.checkpoint_manager.restore_to(int(checkpoint_id))
+                if checkpoint_id is not None
+                else self.checkpoint_manager.undo_last()
+            )
+            result["state"] = self.get_state()
+            return result
+        finally:
+            self._run_lock.release()
 
     def clear_session(self) -> dict[str, Any]:
         if not self._run_lock.acquire(blocking=False):
@@ -337,22 +395,30 @@ class WebSessionService:
             raise RuntimeError("Another turn is currently in progress.")
 
         ev_queue: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
+        cancel_ev = threading.Event()
+        self._active_cancel = cancel_ev
         event_hook = WebEventHook(ev_queue, plan_store=self.plan_store)
         run_hooks: list[AgentHooks] = [*self._base_hooks, event_hook]
-        if self.require_approval:
+        if self.require_approval or self.policy is not None:
             run_hooks.append(
                 WebApprovalHook(
                     event_queue=ev_queue,
                     pending_map=self._pending_approvals,
                     pending_lock=self._pending_lock,
+                    policy=self.policy,
+                    require_approval=self.require_approval,
+                    cancel_event=cancel_ev,
                     timeout=self.approval_timeout,
                 )
             )
+        if self.checkpoint_manager is not None:
+            # Mount CheckpointHook AFTER approval/policy/loop-guard hooks
+            run_hooks.append(CheckpointHook(self.checkpoint_manager))
 
         def _worker() -> None:
             self.agent.hooks = run_hooks
             try:
-                result = self.agent.run(user_message)
+                result = self.agent.run(user_message, cancel_event=cancel_ev)
                 ev_queue.put(
                     (
                         "done",
@@ -376,6 +442,7 @@ class WebSessionService:
                 ev_queue.put(("error", {"message": str(exc), "kind": "internal_error"}))
             finally:
                 self.agent.hooks = self._base_hooks
+                self._active_cancel = None
                 self._run_lock.release()
                 ev_queue.put(None)
 
@@ -465,6 +532,29 @@ class _AgentWebHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": f"Unknown or expired approval_id: {approval_id}"})
                 return
             self._send_json(200, {"ok": True, "approval_id": approval_id, "approved": approved})
+            return
+
+        if path == "/api/cancel":
+            cancelled = self.server.service.cancel_active_run()
+            self._send_json(200, {"ok": True, "cancelled": cancelled})
+            return
+
+        if path == "/api/undo":
+            body = self._read_json_body()
+            if body is None:
+                return
+            cp_id = body.get("checkpoint_id")
+            try:
+                result = self.server.service.undo_checkpoint(
+                    int(cp_id) if cp_id is not None else None
+                )
+            except (IndexError, KeyError) as exc:
+                self._send_json(404, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._send_json(409, {"error": str(exc)})
+                return
+            self._send_json(200, {"ok": True, **result})
             return
 
         if path == "/api/clear":

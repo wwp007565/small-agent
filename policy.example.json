@@ -1,0 +1,24 @@
+{
+  "allow_tools": [],
+  "deny_tools": [],
+  "ask_tools": [],
+  "allow_shell_prefixes": [
+    "pytest",
+    "ruff check",
+    "npm test"
+  ],
+  "deny_shell_patterns": [
+    {
+      "pattern": "\\bgit\\s+push\\b.*(--force|-f)\\b",
+      "reason": "force push is blocked by policy"
+    },
+    {
+      "pattern": "\\b(DROP|TRUNCATE)\\s+TABLE\\b",
+      "reason": "destructive SQL statement blocked by policy"
+    }
+  ],
+  "protected_file_patterns": [
+    "*.secret",
+    "secrets.json"
+  ]
+}

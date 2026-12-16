@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 
 import cli as cli_mod
+from small_agent.core.checkpoints import CheckpointHook
 from small_agent.core.hooks import ApprovalHook, ConsoleLoggerHook
 from small_agent.web import AgentWebHTTPServer, WebSessionService
 
@@ -69,6 +70,10 @@ def main() -> None:
     parser.add_argument("--no-skills", action="store_true")
     parser.add_argument("--no-parallel-tools", action="store_true")
     parser.add_argument("--no-loop-guard", action="store_true")
+    parser.add_argument(
+        "--policy-file",
+        help="Optional JSON file extending Allow/Ask/Deny PermissionPolicy rules.",
+    )
     parser.add_argument("--env-file", default=".env", help="Path to .env file.")
     args = parser.parse_args()
 
@@ -77,7 +82,9 @@ def main() -> None:
     args.approve = False
     rt = cli_mod.build_agent(args)
     rt.agent.hooks = [
-        h for h in rt.agent.hooks if not isinstance(h, (ConsoleLoggerHook, ApprovalHook))
+        h
+        for h in rt.agent.hooks
+        if not isinstance(h, (ConsoleLoggerHook, ApprovalHook, CheckpointHook))
     ]
     if rt.delegate_tool is not None:
         rt.delegate_tool.log_to_console = False
@@ -88,6 +95,8 @@ def main() -> None:
         model_label=model_label,
         demo_mode=args.demo,
         require_approval=require_web_approval,
+        policy=rt.policy,
+        checkpoint_manager=rt.checkpoint_manager,
         plan_store=rt.plan_store,
         ltm_store=rt.ltm_store,
         skill_registry=rt.skill_registry,

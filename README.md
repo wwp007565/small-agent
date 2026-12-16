@@ -10,6 +10,7 @@ small-agent/
 ├── web.py                       # 极简 Web UI 入口（HTTP + SSE 流式前端 / 实时任务板 / 浏览器审批）
 ├── .env.example                 # 环境变量配置模板
 ├── mcp_servers.example.json     # 标准 MCP Server 配置模板（兼容 Claude Desktop / Cursor 格式）
+├── policy.example.json          # 自定义安全策略模板（扩展 Allow / Ask / Deny 规则）
 ├── mcp_examples/
 │   ├── demo_server.py           # 纯标准库 Stdio MCP Server 演示（calculate / get_weather）
 │   └── demo_http_server.py      # 纯标准库 Streamable HTTP MCP Server 演示（JSON + SSE + Session）
@@ -36,9 +37,11 @@ small-agent/
 │   │   └── long_term.py         # LongTermMemoryStore + 长期记忆工具（remember / recall / forget）
 │   ├── core/
 │   │   ├── hooks.py             # AgentHooks 生命周期钩子（ConsoleLogger / Approval / Trace / LoopGuardHook）
+│   │   ├── permissions.py       # PermissionPolicy 分级权限引擎（Deny -> Allow -> Ask，防命令拼接绕过）
+│   │   ├── checkpoints.py       # CheckpointManager / CheckpointHook（文件修改快照与 /undo 回滚）
 │   │   ├── subagent.py          # SubAgentSpec / DelegateTaskTool（上下文隔离的多 Agent 委派）
 │   │   ├── trace_viewer.py      # Trace JSONL -> 单文件交互式 HTML 瀑布流时间线渲染器
-│   │   └── agent.py             # Agent 主循环引擎（ReAct Loop + 只读工具并发批处理 + 因果屏障）
+│   │   └── agent.py             # Agent 主循环引擎（ReAct Loop + 并行批处理 + 优雅取消）
 │   └── web/
 │       ├── server.py            # 零依赖 HTTP/SSE 后端（WebSessionService / WebEventHook / WebApprovalHook）
 │       └── index.html           # 零构建单页前端（流式气泡 / 工具卡片 / 实时任务板 / 审批交互）
@@ -57,7 +60,8 @@ small-agent/
     ├── test_resilient_llm.py    # 指数退避、Retry-After、模型降级、三态熔断与流式断流保护测试
     ├── test_guards_and_offloading.py  # LoopGuardHook 防死循环与大工具输出落盘卸载测试
     ├── test_trace_viewer.py     # Trace JSONL 解析与单文件 HTML 瀑布流渲染测试
-    └── test_web_server.py       # Web UI SSE 流式推送、浏览器审批与会话管理测试
+    ├── test_web_server.py       # Web UI SSE 流式推送、浏览器审批与会话管理测试
+    └── test_safety_and_control.py  # 分级权限引擎、流式优雅取消与文件 Checkpoint 回滚测试
 ```
 
 ## 快速开始
@@ -85,6 +89,10 @@ python3 cli.py --model deepseek-v4-pro --fallback-model deepseek-flash --subagen
 
 # 单次任务（带高危工具人工确认 + 录制 JSONL Trace，含 TTFT 首字延迟）
 python3 cli.py --approve --trace traces/run.jsonl -p "列出当前目录并总结 README.md"
+
+# 启用内置安全策略 + 审批模式（可选通过 --policy-file 加载自定义规则）
+python3 cli.py --approve
+python3 cli.py --approve --policy-file policy.example.json
 
 # 挂载外部 Stdio / Streamable HTTP MCP Server
 python3 cli.py --mcp-config mcp_servers.example.json

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from small_agent.core.permissions import PermissionPolicy
 from small_agent.schema import LLMResponse, Message, StreamEvent, ToolCall, ToolResult
 
 
@@ -131,16 +132,37 @@ class ConsoleLoggerHook(AgentHooks):
 
 
 class ApprovalHook(AgentHooks):
-    """Human-in-the-loop gate: asks for terminal confirmation on sensitive tools."""
+    """Policy-aware human-in-the-loop gate for terminal sessions.
+
+    When `policy` is provided:
+      - `deny`  -> always blocks immediately (even when `require_approval=False`)
+      - `allow` -> auto-approves without prompting (e.g. `git status`, `unittest`)
+      - `ask`   -> prompts `[y/N]` when `require_approval=True`, else auto-allows
+    """
 
     def __init__(
-        self, sensitive_tools: Iterable[str] = ("run_shell", "write_file", "edit_file")
+        self,
+        sensitive_tools: Iterable[str] = ("run_shell", "write_file", "edit_file"),
+        policy: PermissionPolicy | None = None,
+        require_approval: bool = True,
     ) -> None:
         self.sensitive_tools = set(sensitive_tools)
+        self.policy = policy
+        self.require_approval = require_approval
 
-    def before_tool_call(self, tool_call: ToolCall) -> bool:
-        if tool_call.name not in self.sensitive_tools:
-            return True
+    def before_tool_call(self, tool_call: ToolCall) -> bool | str:
+        if self.policy is not None:
+            verdict = self.policy.evaluate(tool_call)
+            if verdict.decision == "deny":
+                return f"Denied by security policy: {verdict.reason}"
+            if verdict.decision == "allow":
+                return True
+            if not self.require_approval:
+                return True
+        else:
+            if not self.require_approval or tool_call.name not in self.sensitive_tools:
+                return True
+
         args_str = json.dumps(tool_call.arguments, ensure_ascii=False)
         try:
             answer = input(

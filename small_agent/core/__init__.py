@@ -1,6 +1,12 @@
-"""Agent core execution engine, lifecycle hooks, and sub-agent orchestration."""
+"""Agent core execution engine, lifecycle hooks, permissions, checkpoints, and sub-agents."""
 
 from small_agent.core.agent import Agent, AgentResult
+from small_agent.core.checkpoints import (
+    Checkpoint,
+    CheckpointHook,
+    CheckpointManager,
+    FileSnapshot,
+)
 from small_agent.core.hooks import (
     AgentHooks,
     ApprovalHook,
@@ -9,6 +15,7 @@ from small_agent.core.hooks import (
     LoopGuardHook,
     TraceHook,
 )
+from small_agent.core.permissions import PermissionPolicy, PermissionResult
 from small_agent.core.subagent import (
     DelegateTaskTool,
     SubAgentConsoleHook,
@@ -28,10 +35,16 @@ __all__ = [
     "AgentHooks",
     "AgentResult",
     "ApprovalHook",
+    "Checkpoint",
+    "CheckpointHook",
+    "CheckpointManager",
     "ConsoleLoggerHook",
     "DelegateTaskTool",
+    "FileSnapshot",
     "LoopAbortError",
     "LoopGuardHook",
+    "PermissionPolicy",
+    "PermissionResult",
     "SubAgentConsoleHook",
     "SubAgentRunRecord",
     "SubAgentSpec",

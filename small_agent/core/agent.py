@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import threading
 from typing import Any
 
 from small_agent.core.hooks import AgentHooks, LoopAbortError
@@ -67,7 +68,11 @@ class Agent:
             return True
         return tool.is_concurrency_safe(tool_call.arguments)
 
-    def _execute_tool_calls(self, tool_calls: list[ToolCall]) -> list[ToolResult]:
+    def _execute_tool_calls(
+        self,
+        tool_calls: list[ToolCall],
+        cancel_event: threading.Event | None = None,
+    ) -> list[ToolResult]:
         """Execute a turn's tool calls with concurrent batching for read-only tools.
 
         - `before_tool_call` hooks always run sequentially on the main thread (safe for
@@ -81,6 +86,9 @@ class Agent:
         # Each entry: (tool_call, rejection_message_or_None, can_parallel)
         prepared: list[tuple[ToolCall, str | None, bool]] = []
         for tc in tool_calls:
+            if cancel_event is not None and cancel_event.is_set():
+                prepared.append((tc, "[Cancelled by user]", False))
+                continue
             rejection: str | None = None
             for hook in self.hooks:
                 verdict = hook.before_tool_call(tc)
@@ -104,6 +112,16 @@ class Agent:
         i = 0
         while i < len(prepared):
             tc, rejection, can_parallel = prepared[i]
+            if cancel_event is not None and cancel_event.is_set():
+                results[i] = ToolResult(
+                    tool_call_id=tc.id,
+                    name=tc.name,
+                    output="[Cancelled by user]",
+                    is_error=True,
+                )
+                i += 1
+                continue
+
             if rejection is not None:
                 results[i] = ToolResult(
                     tool_call_id=tc.id,
@@ -151,28 +169,78 @@ class Agent:
         self,
         messages: list[Message],
         tools: list[dict[str, Any]] | None,
-    ) -> LLMResponse:
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[LLMResponse, bool]:
+        """Call LLM (blocking or streaming) and return `(response, was_cancelled)`."""
+        if cancel_event is not None and cancel_event.is_set():
+            return LLMResponse(), True
+
         if not self.stream:
-            return self.llm.chat(messages=messages, tools=tools)
+            resp = self.llm.chat(messages=messages, tools=tools)
+            return resp, bool(cancel_event is not None and cancel_event.is_set())
 
         final_response: LLMResponse | None = None
+        partial_text: list[str] = []
         for event in self.llm.chat_stream(messages=messages, tools=tools):
+            if cancel_event is not None and cancel_event.is_set():
+                return LLMResponse(content="".join(partial_text)), True
+            if event.type == "text_delta" and event.text:
+                partial_text.append(event.text)
             for hook in self.hooks:
                 hook.on_llm_stream_event(event)
             if event.type == "done" and event.response is not None:
                 final_response = event.response
 
         if final_response is None:
-            return LLMResponse()
-        return final_response
+            return LLMResponse(content="".join(partial_text)), False
+        return final_response, False
 
-    def run(self, user_input: str) -> AgentResult:
+    def _cancel_result(
+        self,
+        step: int,
+        total_usage: Usage,
+        partial_content: str = "",
+        pending_tool_calls: list[ToolCall] | None = None,
+    ) -> AgentResult:
+        cancel_note = "[Cancelled by user]"
+        if pending_tool_calls:
+            for tc in pending_tool_calls:
+                self.memory.add(
+                    Message(
+                        role="tool",
+                        content=cancel_note,
+                        tool_call_id=tc.id,
+                        name=tc.name,
+                    )
+                )
+        final_text = (
+            f"{partial_content.rstrip()}\n\n{cancel_note}"
+            if partial_content.strip()
+            else cancel_note
+        )
+        self.memory.add(Message(role="assistant", content=final_text))
+        return AgentResult(
+            content=final_text,
+            steps=step,
+            usage=total_usage,
+            stopped_by_max_steps=False,
+            stopped_reason="cancelled",
+        )
+
+    def run(
+        self,
+        user_input: str,
+        cancel_event: threading.Event | None = None,
+    ) -> AgentResult:
         """Execute a single user turn through the Reason -> Act -> Observe loop."""
         self.memory.add(Message(role="user", content=user_input))
         total_usage = Usage()
         tool_schemas = self.tools.to_openai_tools()
 
         for step in range(1, self.max_steps + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                return self._cancel_result(step=step - 1, total_usage=total_usage)
+
             for hook in self.hooks:
                 hook.on_step_start(step)
 
@@ -180,11 +248,23 @@ class Agent:
             for hook in self.hooks:
                 hook.before_llm_call(messages)
 
-            response = self._call_llm(
-                messages=messages,
-                tools=tool_schemas if tool_schemas else None,
-            )
+            try:
+                response, cancelled = self._call_llm(
+                    messages=messages,
+                    tools=tool_schemas if tool_schemas else None,
+                    cancel_event=cancel_event,
+                )
+            except KeyboardInterrupt:
+                return self._cancel_result(step=step, total_usage=total_usage)
+
             total_usage.add(response.usage)
+
+            if cancelled:
+                return self._cancel_result(
+                    step=step,
+                    total_usage=total_usage,
+                    partial_content=response.content,
+                )
 
             for hook in self.hooks:
                 hook.after_llm_call(response)
@@ -209,7 +289,16 @@ class Agent:
 
             # Execute requested tool calls (parallel for read-only batches, serial for mutating)
             try:
-                tool_results = self._execute_tool_calls(response.tool_calls)
+                tool_results = self._execute_tool_calls(
+                    response.tool_calls,
+                    cancel_event=cancel_event,
+                )
+            except KeyboardInterrupt:
+                return self._cancel_result(
+                    step=step,
+                    total_usage=total_usage,
+                    pending_tool_calls=response.tool_calls,
+                )
             except LoopAbortError as exc:
                 # Keep conversation history protocol-valid by pairing every pending tool_call
                 abort_msg = f"[Stopped by LoopGuard] {exc}"
@@ -240,6 +329,9 @@ class Agent:
                         name=result.name,
                     )
                 )
+
+            if cancel_event is not None and cancel_event.is_set():
+                return self._cancel_result(step=step, total_usage=total_usage)
 
         return AgentResult(
             content=(
